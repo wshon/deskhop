@@ -18,17 +18,14 @@
  *==============================================================================*/
 
 #define SERIAL_BAUDRATE_INITIAL          115200
-#define SERIAL_BAUDRATE_FALLBACK         3686400
 #define BAUD_RATE_INIT_DELAY_MS          100
 #define BAUD_RATE_PROBE_STEP_TIMEOUT_MS  50
-#define BAUD_RATE_TOTAL_TIMEOUT_MS       2000
 #define SERIAL_HEARTBEAT_TIMEOUT_MS      3000
 
 #define BAUD_RATE_CMD_PROBE         0x01
 #define BAUD_RATE_CMD_PROBE_ACK     0x02
 #define BAUD_RATE_CMD_CONFIRM       0x03
 #define BAUD_RATE_CMD_CONFIRM_ACK   0x04
-#define BAUD_RATE_CMD_FALLBACK      0x05
 
 #define BAUD_RATE_TABLE_SIZE        6
 #define SERIAL_DATA_BITS  8
@@ -46,6 +43,5 @@ void queue_packet(const uint8_t *, enum packet_type_e, int);
 void send_value(const uint8_t, enum packet_type_e);
 void write_raw_packet(uint8_t *, uart_packet_t *);
 void send_baud_probe(device_t *state);
-void send_baud_fallback(device_t *state);
 
 extern const uint32_t baud_rate_table[BAUD_RATE_TABLE_SIZE];

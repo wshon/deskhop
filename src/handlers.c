@@ -424,13 +424,6 @@ void handle_baud_rate_negotiate_msg(uart_packet_t *packet, device_t *state) {
             state->negotiated_baudrate = state->candidate_baudrate;
             state->baud_negotiation_complete = true;
             break;
-
-        case BAUD_RATE_CMD_FALLBACK:
-            /* Fall back to old firmware default baud rate */
-            state->pending_baudrate = SERIAL_BAUDRATE_FALLBACK;
-            state->negotiated_baudrate = SERIAL_BAUDRATE_FALLBACK;
-            state->baud_negotiation_complete = true;
-            break;
     }
 }
 

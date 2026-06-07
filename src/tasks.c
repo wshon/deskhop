@@ -254,14 +254,6 @@ void baud_rate_negotiate_task(device_t *state) {
     if (state->baud_negotiation_complete)
         return;
 
-    /* === Total timeout: all rates failed, fall back to old firmware default === */
-    if (current_time - state->negotiation_start_time > (BAUD_RATE_TOTAL_TIMEOUT_MS * 1000)) {
-        state->pending_baudrate = SERIAL_BAUDRATE_FALLBACK;
-        state->negotiated_baudrate = SERIAL_BAUDRATE_FALLBACK;
-        state->baud_negotiation_complete = true;
-        return;
-    }
-
     if (state->board_role == OUTPUT_A) {
         /* Board A: initiator state machine */
         switch (state->baud_negotiation_state) {
@@ -287,14 +279,9 @@ void baud_rate_negotiate_task(device_t *state) {
                 if (current_time - state->last_probe_time < (BAUD_RATE_PROBE_STEP_TIMEOUT_MS * 1000))
                     return;
                 /* Timeout: this rate worked at 115200 but not at high speed,
-                 * try next rate */
-                state->baud_rate_table_index++;
-                if (state->baud_rate_table_index >= BAUD_RATE_TABLE_SIZE) {
-                    state->pending_baudrate = SERIAL_BAUDRATE_FALLBACK;
-                    state->negotiated_baudrate = SERIAL_BAUDRATE_FALLBACK;
-                    state->baud_negotiation_complete = true;
-                    return;
-                }
+                 * try next rate (wrap around if exhausted) */
+                state->baud_rate_table_index =
+                    (state->baud_rate_table_index + 1) % BAUD_RATE_TABLE_SIZE;
                 state->pending_baudrate = SERIAL_BAUDRATE_INITIAL;
                 state->baud_negotiation_state = 0;
                 break;
@@ -310,7 +297,7 @@ void baud_rate_negotiate_task(device_t *state) {
         }
     }
 
-    /* === Phase 2: Heartbeat timeout — detect board restart === */
+    /* === Heartbeat timeout — detect board restart === */
     if (state->negotiated_baudrate == SERIAL_BAUDRATE_INITIAL)
         return;
 

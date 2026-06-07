@@ -62,16 +62,6 @@ void send_baud_probe(device_t *state) {
     queue_try_add(&state->uart_tx_queue, &packet);
 }
 
-void send_baud_fallback(device_t *state) {
-    uart_packet_t packet = {
-        .type = BAUD_RATE_NEGOTIATE_MSG,
-    };
-    packet.data[0] = BAUD_RATE_CMD_FALLBACK;
-    uint32_t fallback = SERIAL_BAUDRATE_FALLBACK;
-    memcpy(&packet.data[1], &fallback, sizeof(uint32_t));
-    queue_try_add(&state->uart_tx_queue, &packet);
-}
-
 void baud_rate_negotiate(device_t *state) {
     state->baud_negotiation_complete = false;
     state->baud_negotiation_state = 0; /* IDLE */
