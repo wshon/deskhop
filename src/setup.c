@@ -20,8 +20,8 @@
  * ================================================== */
 
 void serial_init() {
-    /* Set up our UART with a default baudrate. */
-    uart_init(SERIAL_UART, SERIAL_BAUDRATE);
+    /* Set up our UART with a low initial baudrate for negotiation. */
+    uart_init(SERIAL_UART, SERIAL_BAUDRATE_INITIAL);
 
     /* Set UART flow control CTS/RTS. We don't have these - turn them off.*/
     uart_set_hw_flow(SERIAL_UART, false, false);
@@ -38,6 +38,54 @@ void serial_init() {
     /* Set the RX/TX pins, they differ based on the device role (A or B, check schematics) */
     gpio_set_function(SERIAL_TX_PIN, GPIO_FUNC_UART);
     gpio_set_function(SERIAL_RX_PIN, GPIO_FUNC_UART);
+}
+
+/* ================================================== *
+ * Baud Rate Negotiation
+ * ================================================== */
+
+const uint32_t baud_rate_table[BAUD_RATE_TABLE_SIZE] = {
+    3686400,
+    2304000,
+    1000000,
+    921600,
+    460800,
+    230400,
+};
+
+void send_baud_probe(device_t *state) {
+    uart_packet_t packet = {
+        .type = BAUD_RATE_NEGOTIATE_MSG,
+    };
+    packet.data[0] = BAUD_RATE_CMD_PROBE;
+    memcpy(&packet.data[1], &state->candidate_baudrate, sizeof(uint32_t));
+    queue_try_add(&state->uart_tx_queue, &packet);
+}
+
+void send_baud_fallback(device_t *state) {
+    uart_packet_t packet = {
+        .type = BAUD_RATE_NEGOTIATE_MSG,
+    };
+    packet.data[0] = BAUD_RATE_CMD_FALLBACK;
+    uint32_t fallback = SERIAL_BAUDRATE_FALLBACK;
+    memcpy(&packet.data[1], &fallback, sizeof(uint32_t));
+    queue_try_add(&state->uart_tx_queue, &packet);
+}
+
+void baud_rate_negotiate(device_t *state) {
+    state->baud_negotiation_complete = false;
+    state->baud_negotiation_state = 0; /* IDLE */
+    state->baud_rate_table_index = 0;
+    state->local_max_baudrate = baud_rate_table[0];
+    state->negotiated_baudrate = SERIAL_BAUDRATE_INITIAL;
+    state->candidate_baudrate = baud_rate_table[0];
+    state->negotiation_start_time = time_us_64();
+    state->last_probe_time = time_us_64();
+
+    if (state->board_role == OUTPUT_A) {
+        state->baud_negotiation_state = 1; /* PROBE_SENT */
+        send_baud_probe(state);
+    }
 }
 
 /* ================================================== *
@@ -226,6 +274,9 @@ void initial_setup(device_t *state) {
 
     /* Initialize and configure UART */
     serial_init();
+
+    /* Initialize baud rate negotiation */
+    baud_rate_negotiate(state);
 
     /* Initialize keyboard and mouse queues */
     queue_init(&state->kbd_queue, sizeof(hid_keyboard_report_t), KBD_QUEUE_LENGTH);

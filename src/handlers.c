@@ -361,6 +361,9 @@ void handle_response_byte_msg(uart_packet_t *packet, device_t *state) {
 void handle_heartbeat_msg(uart_packet_t *packet, device_t *state) {
     uint16_t other_running_version = packet->data16[0];
 
+    /* Record heartbeat timestamp for re-negotiation detection */
+    state->last_heartbeat_time = time_us_64();
+
     if (state->fw.upgrade_in_progress)
         return;
 
@@ -375,6 +378,60 @@ void handle_heartbeat_msg(uart_packet_t *packet, device_t *state) {
         .address = 0,
         .checksum = 0xffffffff,
     };
+}
+
+/* Handle baud rate negotiation message */
+void handle_baud_rate_negotiate_msg(uart_packet_t *packet, device_t *state) {
+    uint8_t cmd = packet->data[0];
+
+    switch (cmd) {
+        case BAUD_RATE_CMD_PROBE: {
+            /* Board B received PROBE from Board A at 115200 */
+            uint32_t remote_rate;
+            memcpy(&remote_rate, &packet->data[1], sizeof(uint32_t));
+            state->candidate_baudrate = remote_rate;
+            state->baud_negotiation_state = 2; /* WAITING_CONFIRM */
+            state->last_probe_time = time_us_64();
+            uart_packet_t ack = {
+                .type = BAUD_RATE_NEGOTIATE_MSG,
+            };
+            ack.data[0] = BAUD_RATE_CMD_PROBE_ACK;
+            queue_try_add(&state->uart_tx_queue, &ack);
+            /* Tell Core0 to switch to candidate rate after TX drains */
+            state->pending_baudrate = state->candidate_baudrate;
+            break;
+        }
+
+        case BAUD_RATE_CMD_PROBE_ACK:
+            /* Board A received PROBE_ACK — switch to candidate rate */
+            state->pending_baudrate = state->candidate_baudrate;
+            break;
+
+        case BAUD_RATE_CMD_CONFIRM: {
+            /* Board B received CONFIRM at candidate rate — send CONFIRM_ACK */
+            uart_packet_t ack = {
+                .type = BAUD_RATE_NEGOTIATE_MSG,
+            };
+            ack.data[0] = BAUD_RATE_CMD_CONFIRM_ACK;
+            queue_try_add(&state->uart_tx_queue, &ack);
+            state->negotiated_baudrate = state->candidate_baudrate;
+            state->baud_negotiation_complete = true;
+            break;
+        }
+
+        case BAUD_RATE_CMD_CONFIRM_ACK:
+            /* Board A received CONFIRM_ACK — negotiation complete */
+            state->negotiated_baudrate = state->candidate_baudrate;
+            state->baud_negotiation_complete = true;
+            break;
+
+        case BAUD_RATE_CMD_FALLBACK:
+            /* Fall back to old firmware default baud rate */
+            state->pending_baudrate = SERIAL_BAUDRATE_FALLBACK;
+            state->negotiated_baudrate = SERIAL_BAUDRATE_FALLBACK;
+            state->baud_negotiation_complete = true;
+            break;
+    }
 }
 
 

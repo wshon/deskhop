@@ -34,3 +34,5 @@ void process_uart_tx_task(device_t *);
 void screensaver_task(device_t *);
 void usb_device_task(device_t *);
 void usb_host_task(device_t *);
+void baud_rate_negotiate_task(device_t *);
+void apply_baud_rate_task(device_t *);

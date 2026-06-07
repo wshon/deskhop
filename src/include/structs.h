@@ -131,6 +131,18 @@ typedef struct {
 
     uint8_t page_buffer[FLASH_PAGE_SIZE]; // For firmware-over-serial upgrades
 
+    /* Baud rate negotiation */
+    bool baud_negotiation_complete;    // True when negotiation is complete
+    uint8_t baud_negotiation_state;    // State machine: 0=IDLE, 1=PROBE_SENT, 2=WAITING_CONFIRM
+    uint8_t baud_rate_table_index;     // Current index into baud rate candidate table
+    uint32_t local_max_baudrate;       // Maximum baud rate this board supports
+    uint32_t negotiated_baudrate;      // Agreed baud rate after negotiation
+    uint32_t pending_baudrate;         // Baud rate waiting to be applied by Core0
+    uint32_t candidate_baudrate;       // Current candidate baud rate being probed
+    uint64_t negotiation_start_time;   // When negotiation started (for timeout)
+    uint64_t last_probe_time;          // When last probe was sent/received (for step timeout)
+    uint64_t last_heartbeat_time;      // Timestamp of last received heartbeat
+
     /* Connection status flags */
     bool tud_connected;      // True when TinyUSB device successfully connects
     bool keyboard_connected; // True when our keyboard is connected locally

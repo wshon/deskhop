@@ -144,6 +144,10 @@ void heartbeat_output_task(device_t *state) {
     if (state->fw.upgrade_in_progress)
         return;
 
+    /* Wait for baud rate negotiation to complete before sending heartbeats */
+    if (!state->baud_negotiation_complete)
+        return;
+
     if (state->config_mode_active) {
         /* Leave config mode if timeout expired and user didn't click exit */
         if (time_us_64() > state->config_mode_timer)
@@ -240,5 +244,125 @@ void packet_receiver_task(device_t *state) {
         /* No packet found, advance to next position and decrement delta */
         state->dma_ptr = NEXT_RING_IDX(state->dma_ptr);
         delta--;
+    }
+}
+
+/* Handle baud rate negotiation timeout and fallback */
+void baud_rate_negotiate_task(device_t *state) {
+    uint64_t current_time = time_us_64();
+
+    if (state->baud_negotiation_complete)
+        return;
+
+    /* === Total timeout: all rates failed, fall back to old firmware default === */
+    if (current_time - state->negotiation_start_time > (BAUD_RATE_TOTAL_TIMEOUT_MS * 1000)) {
+        state->pending_baudrate = SERIAL_BAUDRATE_FALLBACK;
+        state->negotiated_baudrate = SERIAL_BAUDRATE_FALLBACK;
+        state->baud_negotiation_complete = true;
+        return;
+    }
+
+    if (state->board_role == OUTPUT_A) {
+        /* Board A: initiator state machine */
+        switch (state->baud_negotiation_state) {
+            case 0: /* IDLE — wait for init delay then send first probe */
+                if (current_time - state->negotiation_start_time < (BAUD_RATE_INIT_DELAY_MS * 1000))
+                    return;
+                state->candidate_baudrate = baud_rate_table[state->baud_rate_table_index];
+                state->baud_negotiation_state = 1; /* PROBE_SENT */
+                state->last_probe_time = current_time;
+                send_baud_probe(state);
+                break;
+
+            case 1: /* PROBE_SENT — waiting for PROBE_ACK */
+                if (current_time - state->last_probe_time < (BAUD_RATE_PROBE_STEP_TIMEOUT_MS * 1000))
+                    return;
+                /* Timeout: resend same PROBE (don't advance index —
+                 * the other board may still be booting) */
+                state->last_probe_time = current_time;
+                send_baud_probe(state);
+                break;
+
+            case 2: /* WAITING_CONFIRM — sent CONFIRM, waiting for CONFIRM_ACK */
+                if (current_time - state->last_probe_time < (BAUD_RATE_PROBE_STEP_TIMEOUT_MS * 1000))
+                    return;
+                /* Timeout: this rate worked at 115200 but not at high speed,
+                 * try next rate */
+                state->baud_rate_table_index++;
+                if (state->baud_rate_table_index >= BAUD_RATE_TABLE_SIZE) {
+                    state->pending_baudrate = SERIAL_BAUDRATE_FALLBACK;
+                    state->negotiated_baudrate = SERIAL_BAUDRATE_FALLBACK;
+                    state->baud_negotiation_complete = true;
+                    return;
+                }
+                state->pending_baudrate = SERIAL_BAUDRATE_INITIAL;
+                state->baud_negotiation_state = 0;
+                break;
+        }
+    } else {
+        /* Board B: responder state machine */
+        if (state->baud_negotiation_state == 2) {
+            /* WAITING_CONFIRM — timeout, switch back to 115200 */
+            if (current_time - state->last_probe_time < (BAUD_RATE_PROBE_STEP_TIMEOUT_MS * 1000))
+                return;
+            state->pending_baudrate = SERIAL_BAUDRATE_INITIAL;
+            state->baud_negotiation_state = 0;
+        }
+    }
+
+    /* === Phase 2: Heartbeat timeout — detect board restart === */
+    if (state->negotiated_baudrate == SERIAL_BAUDRATE_INITIAL)
+        return;
+
+    if (state->baud_negotiation_state != 0)
+        return;
+
+    if (current_time - state->last_heartbeat_time < (SERIAL_HEARTBEAT_TIMEOUT_MS * 1000))
+        return;
+
+    /* Heartbeat lost — drop back to initial baud rate and re-negotiate */
+    state->pending_baudrate = SERIAL_BAUDRATE_INITIAL;
+    state->negotiated_baudrate = SERIAL_BAUDRATE_INITIAL;
+    state->baud_negotiation_complete = false;
+    state->baud_negotiation_state = 0;
+    state->baud_rate_table_index = 0;
+    state->candidate_baudrate = baud_rate_table[0];
+    state->negotiation_start_time = current_time;
+    state->last_probe_time = current_time;
+    /* Board A will send PROBE from state 0 after baud rate switch is applied */
+}
+
+/* Apply pending baud rate on Core0 after TX queue drains.
+ * This must run on Core0 because TX DMA is driven by Core0. */
+void apply_baud_rate_task(device_t *state) {
+    if (state->pending_baudrate == 0)
+        return;
+
+    /* Wait for DMA TX to finish */
+    if (dma_channel_is_busy(state->dma_tx_channel))
+        return;
+
+    /* Wait for TX software queue to drain */
+    if (!queue_is_empty(&state->uart_tx_queue))
+        return;
+
+    /* All outgoing data sent — safe to switch baud rate */
+    uart_set_baudrate(SERIAL_UART, state->pending_baudrate);
+    state->pending_baudrate = 0;
+
+    /* Initialize heartbeat timer so timeout doesn't fire immediately */
+    state->last_heartbeat_time = time_us_64();
+
+    /* Board A: after switching, send CONFIRM at the new rate */
+    if (state->board_role == OUTPUT_A
+        && !state->baud_negotiation_complete
+        && state->baud_negotiation_state == 1) {
+        uart_packet_t confirm = {
+            .type = BAUD_RATE_NEGOTIATE_MSG,
+        };
+        confirm.data[0] = BAUD_RATE_CMD_CONFIRM;
+        queue_try_add(&state->uart_tx_queue, &confirm);
+        state->baud_negotiation_state = 2; /* WAITING_CONFIRM */
+        state->last_probe_time = time_us_64();
     }
 }
