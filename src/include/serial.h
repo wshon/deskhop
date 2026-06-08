@@ -17,7 +17,7 @@
  *  Constants
  *==============================================================================*/
 
-#define SERIAL_BAUDRATE   3686400
+#define SERIAL_BAUDRATE   1843200
 #define SERIAL_DATA_BITS  8
 #define SERIAL_PARITY     UART_PARITY_NONE
 #define SERIAL_STOP_BITS  1
