@@ -173,8 +173,8 @@
  *
  * */
 
-#define OUTPUT_A_OS MACOS
-#define OUTPUT_B_OS LINUX
+#define OUTPUT_A_OS WINDOWS
+#define OUTPUT_B_OS WINDOWS
 
 
 /**================================================== *
