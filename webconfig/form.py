@@ -22,8 +22,8 @@ SHORTCUTS = {
     }
 
 STATUS_ = [
-    FormField(78, "Running FW version", None, {}, "uint16", elem="fw_version"),
-    FormField(79, "Running FW checksum", None, {}, "uint32", elem="hex_info"),
+    FormField(79, "Running FW version", None, {}, "uint16", elem="fw_version"),
+    FormField(80, "Running FW checksum", None, {}, "uint32", elem="hex_info"),
 ]
 
 CONFIG_ = [
@@ -35,6 +35,9 @@ CONFIG_ = [
     FormField(1002, "Keyboard", elem="label"),
     FormField(72, "Force KBD Boot Protocol", None, {}, "uint8", "checkbox"),
     FormField(73, "KBD LED as Indicator", None, {}, "uint8", "checkbox"),
+
+    FormField(1004, "Screen Lock", elem="label"),
+    FormField(78, "Lock Disables Screensaver", None, {}, "uint8", "checkbox"),
 
     FormField(76, "Enforce Ports", None, {}, "uint8", "checkbox"),
 ]

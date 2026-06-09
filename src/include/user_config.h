@@ -207,3 +207,17 @@
  * */
 
 #define ENFORCE_KEYBOARD_BOOT_PROTOCOL 0
+
+/**================================================== *
+ * ===========  Lock Disables Screensaver =========== *
+ * ================================================== *
+ *
+ * When enabled, pressing Right Ctrl + L to lock the system will
+ * automatically disable the screensaver on all outputs.
+ *
+ * LOCK_DISABLES_SCREENSAVER: [0, 1] - 1 means screensaver is disabled on lock
+ *                                     0 means screensaver is unaffected by lock
+ *
+ * */
+
+#define LOCK_DISABLES_SCREENSAVER 1

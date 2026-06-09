@@ -100,6 +100,11 @@ void screenlock_hotkey_handler(device_t *state, hid_keyboard_report_t *report) {
             queue_packet((uint8_t *)&release_keys, KEYBOARD_REPORT_MSG, KBD_REPORT_LENGTH);
         }
     }
+
+    if (state->config.lock_disables_screensaver) {
+        state->config.output[BOARD_ROLE].screensaver.mode = DISABLED;
+        send_value(DISABLED, SCREENSAVER_MSG);
+    }
 }
 
 /* When pressed, erases stored config in flash and loads defaults on both boards */

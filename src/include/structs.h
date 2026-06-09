@@ -79,6 +79,8 @@ typedef struct {
     uint8_t enforce_ports;
     uint16_t jump_threshold;
 
+    uint8_t lock_disables_screensaver;
+
     output_t output[NUM_SCREENS];
     uint32_t _reserved;
 
