@@ -1,13 +1,10 @@
-
-
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <style>
-    /*!
+/*!
   * Milligram v1.4.1
   * https://milligram.io
   *
@@ -673,16 +670,11 @@ img {
   opacity: 0.5;
 }
   </style>
-
   <title>DeskHop Config</title>
 </head>
-
 <body>
-
   <main class="wrapper">
-
     <section class="container">
-
       <div class="row" id="warning" style="display: none;">
         <blockquote>
           <h3> Oh, no! </h3>
@@ -690,20 +682,14 @@ img {
           (or Chrome if you have to). Apologies for the inconvenience, hopefully a cross-browser solution happens soon.
         </blockquote>
       </div>
-
       <div class="row">
-
         <div class="column column-80" style="padding-top: 1%;">
           <h3>Desk<span style="color: #5e9f41;">Hop</span> Config</h3>
         </div>
       </div>
-
       <div class="column" style="border: 2px solid #d7e5f0; padding-right: 3em;">
-
-
       <div class="row">
         <div class="column column-20" style="margin-right: 2em; padding-top: 2em; background-color: #d7e5f0">
-
           <svg style="width:180px; height:110px; stroke:#384955; stroke-width:1px; fill:white">
             <g transform="translate(-135, -190) scale (2)">
               <path d="m 88.742006,98.633938 c -0.12648,0.0838 -0.252994,0.223292 -0.309214,0.320992 -0.0984,0.223308 0.337328,26.23798 0.44977,26.53106 0.0984,0.2512 0.42166,0.41868 0.74493,0.41868 0.309218,0 0.224886,0.0838 3.837102,-3.37742 l 1.672582,-1.56312 0.210828,0.43264 c 0.11244,0.23728 1.236868,2.5261 2.473736,5.09408 1.9818,4.11712 2.27696,4.68934 2.47373,4.81496 0.16868,0.1116 0.28111,0.1396 0.44977,0.1256 0.16868,-0.014 5.34102,-2.42842 6.21245,-2.88898 0.253,-0.1396 0.42166,-0.4187 0.42166,-0.68386 0,-0.1814 -0.59032,-1.4654 -2.44562,-5.28946 -1.33526,-2.77734 -2.43157,-5.06616 -2.40346,-5.09408 0.0281,-0.0278 1.57419,-0.23728 3.4295,-0.47452 1.8553,-0.23724 3.47166,-0.47452 3.5841,-0.5164 0.23894,-0.1116 0.46383,-0.43262 0.46383,-0.6699 0,-0.0838 -0.0562,-0.25122 -0.11244,-0.36286 -0.0703,-0.1256 -1.02604,-0.963 -2.41752,-2.09346 -1.26498,-1.03276 -5.80484,-4.75912 -10.077656,-8.29008 -4.272816,-3.53096 -7.842866,-6.447844 -7.941254,-6.489712 -0.23894,-0.12554 -0.47788,-0.11164 -0.71682,0.0558 z" />
@@ -716,1023 +702,245 @@ img {
               <path d="m 104.01516,99.341366 a 1.8639801,1.8639801 0 0 0 -1.86329,1.863284 1.8639801,1.8639801 0 0 0 1.86329,1.86328 h 27.4375 a 1.8639801,1.8639801 0 0 0 1.86718,-1.86328 1.8639801,1.8639801 0 0 0 -1.86718,-1.863284 z" />
             </g>
           </svg>
-
           <div id="menu-buttons">
             <button data-handler="connectHandler" class="button button-clear button-shifted">Connect</button><br />
             <button data-handler="readHandler" class="button button-clear button-shifted online">Read</button><br />
             <button data-handler="saveHandler" class="button button-clear button-shifted online">Save</button><br />
             <button data-handler="rebootHandler" class="button button-clear button-shifted online">Exit</button><br />
-
             <hr />
             <button data-handler="blinkHandler" class="button button-clear button-shifted online">Blink</button><br />
             <button data-handler="blinkBothHandler" class="button button-clear button-shifted online">Blink both</button><br />
             <button data-handler="enterBootloaderHandler" class="button button-clear button-shifted online">Bootloader</button><br />
             <button data-handler="wipeConfigHandler" class="button button-clear button-shifted online">Wipe Config</button><br />
-
           </div>
-
         </div>
-
         <div class="column" style="padding-top: 2em;">
-
           <svg width="100" height="100" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
             <rect x="5" y="5" width="90" height="70" stroke="black" stroke-width="2" fill="#beffa1" rx="10" ry="10" />
             <line x1="50" y1="90" x2="50" y2="75" stroke="black" stroke-width="2" />
             <rect x="30" y="90" width="40" height="3" stroke="black" stroke-width="2" fill="#d7e5f0" rx="5" ry="5" />
           </svg>
-
-            <h3>Output A</h3>
-
-            
-              
-
-
-
-
-
-
-
-
-  
-    
+          <h3>Output A</h3>
 <label class=""> Screen Count</label>
-
-    <select class="api" data-type="uint32" data-key="11" required>
-    <option disabled selected value></option>
-
-    
-    <option value="1">1</option>
-    
-    <option value="2">2</option>
-    
-    <option value="3">3</option>
-    
-    </select><br />
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-  <div class="clearfix">
-    <form>
-      
-<label class="label-inline"> Speed X=</label>
-
-
-      
-<input class="input-inline" type="number" name="aInput12" data-type="int32" data-key="12"
-  onchange="valueChangedHandler(this)"
-
-        readonly oninput="this.form.aRange12.value=this.value" />
-
-      
-<input class="range api" type="range" name="aRange12" data-type="int32" data-key="12"
-  onchange="valueChangedHandler(this)"
-
-        min="1" max="100" oninput="this.form.aInput12.value=this.value" />
-    </form>
-
-  </div>
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-  <div class="clearfix">
-    <form>
-      
-<label class="label-inline"> Speed Y=</label>
-
-
-      
-<input class="input-inline" type="number" name="aInput13" data-type="int32" data-key="13"
-  onchange="valueChangedHandler(this)"
-
-        readonly oninput="this.form.aRange13.value=this.value" />
-
-      
-<input class="range api" type="range" name="aRange13" data-type="int32" data-key="13"
-  onchange="valueChangedHandler(this)"
-
-        min="1" max="100" oninput="this.form.aInput13.value=this.value" />
-    </form>
-
-  </div>
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-      
+<select class="api" data-type="uint32" data-key="11" required>
+  <option disabled selected value></option>
+  <option value="1">1</option>
+  <option value="2">2</option>
+  <option value="3">3</option>
+</select><br />
+<div class="clearfix">
+  <form>
+    <label class="label-inline"> Speed X=</label>
+    <input class="input-inline" type="number" name="aInput12" data-type="int32" data-key="12"
+  onchange="valueChangedHandler(this)" readonly oninput="this.form.aRange12.value=this.value" />
+    <input class="range api" type="range" name="aRange12" data-type="int32" data-key="12"
+  onchange="valueChangedHandler(this)" min="1" max="100" oninput="this.form.aInput12.value=this.value" />
+  </form>
+</div>
+<div class="clearfix">
+  <form>
+    <label class="label-inline"> Speed Y=</label>
+    <input class="input-inline" type="number" name="aInput13" data-type="int32" data-key="13"
+  onchange="valueChangedHandler(this)" readonly oninput="this.form.aRange13.value=this.value" />
+    <input class="range api" type="range" name="aRange13" data-type="int32" data-key="13"
+  onchange="valueChangedHandler(this)" min="1" max="100" oninput="this.form.aInput13.value=this.value" />
+  </form>
+</div>
 <label class=""> Border Top</label>
-
-      
 <input class="api" type="text" name="name14" data-type="int32" data-key="14"
-  onchange="valueChangedHandler(this)"
-  />
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-      
+  onchange="valueChangedHandler(this)" />
 <label class=""> Border Bottom</label>
-
-      
 <input class="api" type="text" name="name15" data-type="int32" data-key="15"
-  onchange="valueChangedHandler(this)"
-  />
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-    
+  onchange="valueChangedHandler(this)" />
 <label class=""> Operating System</label>
-
-    <select class="api" data-type="uint8" data-key="16" required>
-    <option disabled selected value></option>
-
-    
-    <option value="1">Linux</option>
-    
-    <option value="2">MacOS</option>
-    
-    <option value="3">Windows</option>
-    
-    <option value="4">Android</option>
-    
-    <option value="255">Other</option>
-    
-    </select><br />
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-    
+<select class="api" data-type="uint8" data-key="16" required>
+  <option disabled selected value></option>
+  <option value="1">Linux</option>
+  <option value="2">MacOS</option>
+  <option value="3">Windows</option>
+  <option value="4">Android</option>
+  <option value="255">Other</option>
+</select><br />
 <label class=""> Screen Position</label>
-
-    <select class="api" data-type="uint8" data-key="17" required>
-    <option disabled selected value></option>
-
-    
-    <option value="1">Left</option>
-    
-    <option value="2">Right</option>
-    
-    </select><br />
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-    
+<select class="api" data-type="uint8" data-key="17" required>
+  <option disabled selected value></option>
+  <option value="1">Left</option>
+  <option value="2">Right</option>
+</select><br />
 <label class=""> Cursor Park Position</label>
-
-    <select class="api" data-type="uint8" data-key="18" required>
-    <option disabled selected value></option>
-
-    
-    <option value="0">Top</option>
-    
-    <option value="1">Bottom</option>
-    
-    <option value="3">Previous</option>
-    
-    </select><br />
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-    
+<select class="api" data-type="uint8" data-key="18" required>
+  <option disabled selected value></option>
+  <option value="0">Top</option>
+  <option value="1">Bottom</option>
+  <option value="3">Previous</option>
+</select><br />
 <label class=""> Screensaver</label>
-
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-    
 <label class=""> Mode</label>
-
-    <select class="api" data-type="uint8" data-key="19" required>
-    <option disabled selected value></option>
-
-    
-    <option value="0">Disabled</option>
-    
-    <option value="1">Pong</option>
-    
-    <option value="2">Jitter</option>
-    
-    </select><br />
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-  <div class="clearfix">
-    
-<label class="label-inline"> Only If Inactive</label>
-
-    
-<input class="api" type="checkbox" name="name20" data-type="uint8" data-key="20"
-  onchange="valueChangedHandler(this)"
-  />
-
-  </div>
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-      
+<select class="api" data-type="uint8" data-key="19" required>
+  <option disabled selected value></option>
+  <option value="0">Disabled</option>
+  <option value="1">Pong</option>
+  <option value="2">Jitter</option>
+</select><br />
+<div class="clearfix">
+  <label class="label-inline"> Only If Inactive</label>
+  <input class="api" type="checkbox" name="name20" data-type="uint8" data-key="20"
+  onchange="valueChangedHandler(this)" />
+</div>
 <label class=""> Idle Time (μs)</label>
-
-      
 <input class="api" type="text" name="name21" data-type="uint64" data-key="21"
-  onchange="valueChangedHandler(this)"
-  />
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-      
+  onchange="valueChangedHandler(this)" />
 <label class=""> Max Time (μs)</label>
-
-      
 <input class="api" type="text" name="name22" data-type="uint64" data-key="22"
-  onchange="valueChangedHandler(this)"
-  />
-
-  
-
-            
-
+  onchange="valueChangedHandler(this)" />
         </div>
         <div class="column" style="padding-top: 2em;">
-
           <svg width="100" height="100" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
             <rect x="5" y="5" width="90" height="70" stroke="black" stroke-width="2" fill="#beffa1" rx="10" ry="10" />
             <line x1="50" y1="90" x2="50" y2="75" stroke="black" stroke-width="2" />
             <rect x="30" y="90" width="40" height="3" stroke="black" stroke-width="2" fill="#d7e5f0" rx="5" ry="5" />
           </svg>
-
-            <h3>Output B</h3>
-
-            
-              
-
-
-
-
-
-
-
-
-  
-    
+          <h3>Output B</h3>
 <label class=""> Screen Count</label>
-
-    <select class="api" data-type="uint32" data-key="41" required>
-    <option disabled selected value></option>
-
-    
-    <option value="1">1</option>
-    
-    <option value="2">2</option>
-    
-    <option value="3">3</option>
-    
-    </select><br />
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-  <div class="clearfix">
-    <form>
-      
-<label class="label-inline"> Speed X=</label>
-
-
-      
-<input class="input-inline" type="number" name="aInput42" data-type="int32" data-key="42"
-  onchange="valueChangedHandler(this)"
-
-        readonly oninput="this.form.aRange42.value=this.value" />
-
-      
-<input class="range api" type="range" name="aRange42" data-type="int32" data-key="42"
-  onchange="valueChangedHandler(this)"
-
-        min="1" max="100" oninput="this.form.aInput42.value=this.value" />
-    </form>
-
-  </div>
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-  <div class="clearfix">
-    <form>
-      
-<label class="label-inline"> Speed Y=</label>
-
-
-      
-<input class="input-inline" type="number" name="aInput43" data-type="int32" data-key="43"
-  onchange="valueChangedHandler(this)"
-
-        readonly oninput="this.form.aRange43.value=this.value" />
-
-      
-<input class="range api" type="range" name="aRange43" data-type="int32" data-key="43"
-  onchange="valueChangedHandler(this)"
-
-        min="1" max="100" oninput="this.form.aInput43.value=this.value" />
-    </form>
-
-  </div>
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-      
+<select class="api" data-type="uint32" data-key="41" required>
+  <option disabled selected value></option>
+  <option value="1">1</option>
+  <option value="2">2</option>
+  <option value="3">3</option>
+</select><br />
+<div class="clearfix">
+  <form>
+    <label class="label-inline"> Speed X=</label>
+    <input class="input-inline" type="number" name="aInput42" data-type="int32" data-key="42"
+  onchange="valueChangedHandler(this)" readonly oninput="this.form.aRange42.value=this.value" />
+    <input class="range api" type="range" name="aRange42" data-type="int32" data-key="42"
+  onchange="valueChangedHandler(this)" min="1" max="100" oninput="this.form.aInput42.value=this.value" />
+  </form>
+</div>
+<div class="clearfix">
+  <form>
+    <label class="label-inline"> Speed Y=</label>
+    <input class="input-inline" type="number" name="aInput43" data-type="int32" data-key="43"
+  onchange="valueChangedHandler(this)" readonly oninput="this.form.aRange43.value=this.value" />
+    <input class="range api" type="range" name="aRange43" data-type="int32" data-key="43"
+  onchange="valueChangedHandler(this)" min="1" max="100" oninput="this.form.aInput43.value=this.value" />
+  </form>
+</div>
 <label class=""> Border Top</label>
-
-      
 <input class="api" type="text" name="name44" data-type="int32" data-key="44"
-  onchange="valueChangedHandler(this)"
-  />
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-      
+  onchange="valueChangedHandler(this)" />
 <label class=""> Border Bottom</label>
-
-      
 <input class="api" type="text" name="name45" data-type="int32" data-key="45"
-  onchange="valueChangedHandler(this)"
-  />
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-    
+  onchange="valueChangedHandler(this)" />
 <label class=""> Operating System</label>
-
-    <select class="api" data-type="uint8" data-key="46" required>
-    <option disabled selected value></option>
-
-    
-    <option value="1">Linux</option>
-    
-    <option value="2">MacOS</option>
-    
-    <option value="3">Windows</option>
-    
-    <option value="4">Android</option>
-    
-    <option value="255">Other</option>
-    
-    </select><br />
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-    
+<select class="api" data-type="uint8" data-key="46" required>
+  <option disabled selected value></option>
+  <option value="1">Linux</option>
+  <option value="2">MacOS</option>
+  <option value="3">Windows</option>
+  <option value="4">Android</option>
+  <option value="255">Other</option>
+</select><br />
 <label class=""> Screen Position</label>
-
-    <select class="api" data-type="uint8" data-key="47" required>
-    <option disabled selected value></option>
-
-    
-    <option value="1">Left</option>
-    
-    <option value="2">Right</option>
-    
-    </select><br />
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-    
+<select class="api" data-type="uint8" data-key="47" required>
+  <option disabled selected value></option>
+  <option value="1">Left</option>
+  <option value="2">Right</option>
+</select><br />
 <label class=""> Cursor Park Position</label>
-
-    <select class="api" data-type="uint8" data-key="48" required>
-    <option disabled selected value></option>
-
-    
-    <option value="0">Top</option>
-    
-    <option value="1">Bottom</option>
-    
-    <option value="3">Previous</option>
-    
-    </select><br />
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-    
+<select class="api" data-type="uint8" data-key="48" required>
+  <option disabled selected value></option>
+  <option value="0">Top</option>
+  <option value="1">Bottom</option>
+  <option value="3">Previous</option>
+</select><br />
 <label class=""> Screensaver</label>
-
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-    
 <label class=""> Mode</label>
-
-    <select class="api" data-type="uint8" data-key="49" required>
-    <option disabled selected value></option>
-
-    
-    <option value="0">Disabled</option>
-    
-    <option value="1">Pong</option>
-    
-    <option value="2">Jitter</option>
-    
-    </select><br />
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-  <div class="clearfix">
-    
-<label class="label-inline"> Only If Inactive</label>
-
-    
-<input class="api" type="checkbox" name="name50" data-type="uint8" data-key="50"
-  onchange="valueChangedHandler(this)"
-  />
-
-  </div>
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-      
+<select class="api" data-type="uint8" data-key="49" required>
+  <option disabled selected value></option>
+  <option value="0">Disabled</option>
+  <option value="1">Pong</option>
+  <option value="2">Jitter</option>
+</select><br />
+<div class="clearfix">
+  <label class="label-inline"> Only If Inactive</label>
+  <input class="api" type="checkbox" name="name50" data-type="uint8" data-key="50"
+  onchange="valueChangedHandler(this)" />
+</div>
 <label class=""> Idle Time (μs)</label>
-
-      
 <input class="api" type="text" name="name51" data-type="uint64" data-key="51"
-  onchange="valueChangedHandler(this)"
-  />
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-      
+  onchange="valueChangedHandler(this)" />
 <label class=""> Max Time (μs)</label>
-
-      
 <input class="api" type="text" name="name52" data-type="uint64" data-key="52"
-  onchange="valueChangedHandler(this)"
-  />
-
-  
-
-            
-
+  onchange="valueChangedHandler(this)" />
         </div>
-
       </div>
-
       <div class="row">
         <div class="column column-20" style="background-color: #d7e5f0; margin-right: 2em;">
         </div>
         <div class="column-20" style="background-color: #d7e5f0;">
         </div>
-
         <div class="column">
-
-
           <h3>Common Config</h3>
-
-            
-              
-
-
-
-
-
-
-
-
-  
-    
 <label class=""> Mouse</label>
-
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-  <div class="clearfix">
-    
-<label class="label-inline"> Force Mouse Boot Mode</label>
-
-    
-<input class="api" type="checkbox" name="name71" data-type="uint8" data-key="71"
-  onchange="valueChangedHandler(this)"
-  />
-
-  </div>
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-  <div class="clearfix">
-    
-<label class="label-inline"> Enable Acceleration</label>
-
-    
-<input class="api" type="checkbox" name="name75" data-type="uint8" data-key="75"
-  onchange="valueChangedHandler(this)"
-  />
-
-  </div>
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-  <div class="clearfix">
-    <form>
-      
-<label class="label-inline"> Jump Threshold=</label>
-
-
-      
-<input class="input-inline" type="number" name="aInput77" data-type="uint16" data-key="77"
-  onchange="valueChangedHandler(this)"
-
-        readonly oninput="this.form.aRange77.value=this.value" />
-
-      
-<input class="range api" type="range" name="aRange77" data-type="uint16" data-key="77"
-  onchange="valueChangedHandler(this)"
-
-        min="0" max="3000" oninput="this.form.aInput77.value=this.value" />
-    </form>
-
-  </div>
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-    
+<div class="clearfix">
+  <label class="label-inline"> Force Mouse Boot Mode</label>
+  <input class="api" type="checkbox" name="name71" data-type="uint8" data-key="71"
+  onchange="valueChangedHandler(this)" />
+</div>
+<div class="clearfix">
+  <label class="label-inline"> Enable Acceleration</label>
+  <input class="api" type="checkbox" name="name75" data-type="uint8" data-key="75"
+  onchange="valueChangedHandler(this)" />
+</div>
+<div class="clearfix">
+  <form>
+    <label class="label-inline"> Jump Threshold=</label>
+    <input class="input-inline" type="number" name="aInput77" data-type="uint16" data-key="77"
+  onchange="valueChangedHandler(this)" readonly oninput="this.form.aRange77.value=this.value" />
+    <input class="range api" type="range" name="aRange77" data-type="uint16" data-key="77"
+  onchange="valueChangedHandler(this)" min="0" max="3000" oninput="this.form.aInput77.value=this.value" />
+  </form>
+</div>
 <label class=""> Keyboard</label>
-
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-  <div class="clearfix">
-    
-<label class="label-inline"> Force KBD Boot Protocol</label>
-
-    
-<input class="api" type="checkbox" name="name72" data-type="uint8" data-key="72"
-  onchange="valueChangedHandler(this)"
-  />
-
-  </div>
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-  <div class="clearfix">
-    
-<label class="label-inline"> KBD LED as Indicator</label>
-
-    
-<input class="api" type="checkbox" name="name73" data-type="uint8" data-key="73"
-  onchange="valueChangedHandler(this)"
-  />
-
-  </div>
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-    
+<div class="clearfix">
+  <label class="label-inline"> Force KBD Boot Protocol</label>
+  <input class="api" type="checkbox" name="name72" data-type="uint8" data-key="72"
+  onchange="valueChangedHandler(this)" />
+</div>
+<div class="clearfix">
+  <label class="label-inline"> KBD LED as Indicator</label>
+  <input class="api" type="checkbox" name="name73" data-type="uint8" data-key="73"
+  onchange="valueChangedHandler(this)" />
+</div>
 <label class=""> Screen Lock</label>
-
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-  <div class="clearfix">
-    
-<label class="label-inline"> Lock Disables Screensaver</label>
-
-    
-<input class="api" type="checkbox" name="name78" data-type="uint8" data-key="78"
-  onchange="valueChangedHandler(this)"
-  />
-
-  </div>
-
-  
-
-            
-              
-
-
-
-
-
-
-
-
-  
-  <div class="clearfix">
-    
-<label class="label-inline"> Enforce Ports</label>
-
-    
-<input class="api" type="checkbox" name="name76" data-type="uint8" data-key="76"
-  onchange="valueChangedHandler(this)"
-  />
-
-  </div>
-
-  
-
-            
-
+<div class="clearfix">
+  <label class="label-inline"> Lock Disables Screensaver</label>
+  <input class="api" type="checkbox" name="name78" data-type="uint8" data-key="78"
+  onchange="valueChangedHandler(this)" />
+</div>
+<div class="clearfix">
+  <label class="label-inline"> Enforce Ports</label>
+  <input class="api" type="checkbox" name="name76" data-type="uint8" data-key="76"
+  onchange="valueChangedHandler(this)" />
+</div>
           <input type="submit" value="Save" id="submitButton">
         </div>
-
         <div class="column">
           <h3>Device Status</h3>
-
-          
-            
-
-
-
-
-
-
-
-
-  
-    
 <label class=""> Running FW version</label>
-
-    
 <input class="api" type="text" name="name79" data-type="uint16" data-key="79"
-  onchange="valueChangedHandler(this)"
- data-fw-ver readonly />
-
-  
-
-          
-            
-
-
-
-
-
-
-
-
-  
-    
+  onchange="valueChangedHandler(this)" data-fw-ver readonly />
 <label class="label-inline"> Running FW checksum:</label>
-
-    
 <input class="content api" type="text" name="name80" data-type="uint32" data-key="80"
-  onchange="valueChangedHandler(this)"
- data-hex readonly />
-
-  
-
-          
-
+  onchange="valueChangedHandler(this)" data-hex readonly />
         </div>
-
       </div>
     </div>
     </section>
   </main>
-
   <script>
-  const mgmtReportId = 6;
+const mgmtReportId = 6;
 var device;
 
 const packetType = {
@@ -1956,5 +1164,4 @@ async function wipeConfigHandler() {
 }
   </script>
 </body>
-
 </html>

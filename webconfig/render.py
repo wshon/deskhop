@@ -17,7 +17,11 @@ OUTPUT_FILENAME = "config.htm"
 OUTPUT_UNPACKED = "config-unpacked.htm"
 
 def render(filename, *args, **kwargs):
-    env = Environment(loader=FileSystemLoader(TEMPLATE_PATH))
+    env = Environment(
+        loader=FileSystemLoader(TEMPLATE_PATH),
+        trim_blocks=True,
+        lstrip_blocks=True,
+    )
     template = env.get_template(filename)
     return template.render(*args, **kwargs)
 
