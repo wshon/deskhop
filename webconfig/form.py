@@ -35,11 +35,10 @@ CONFIG_ = [
     FormField(1002, "Keyboard", elem="label"),
     FormField(72, "Force KBD Boot Protocol", None, {}, "uint8", "checkbox"),
     FormField(73, "KBD LED as Indicator", None, {}, "uint8", "checkbox"),
+    FormField(76, "Enforce Ports", None, {}, "uint8", "checkbox"),
 
     FormField(1004, "Screen Lock", elem="label"),
     FormField(78, "Lock Disables Screensaver", None, {}, "uint8", "checkbox"),
-
-    FormField(76, "Enforce Ports", None, {}, "uint8", "checkbox"),
 ]
 
 OUTPUT_ = [
