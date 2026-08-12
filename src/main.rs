@@ -1,23 +1,19 @@
 #![warn(clippy::all)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use bytemuck::{Pod, Zeroable};
-use eframe::egui::{self, Color32, TextureHandle, TextureOptions, Vec2};
-use egui::mutex::Mutex;
+use eframe::egui::{self, TextureOptions, Vec2};
 use nokhwa::pixel_format::RgbFormat;
-use nokhwa::utils::{CameraIndex, RequestedFormat, RequestedFormatType};
-use nokhwa::Camera;
-use pollster::block_on;
+use nokhwa::utils::{CameraIndex, RequestedFormat};
 
 mod camera;
-use camera::CameraCapture;
+use camera::{CameraCapture, SharedSwapBuffer};
 
 struct DeskHopMirrorApp {
-    camera: Arc<Mutex<Option<CameraCapture>>>,
-    latest_frame: Arc<Mutex<Option<egui::ColorImage>>>,
-    camera_running: bool,
+    frame_buffer: Arc<SharedSwapBuffer>,
+    camera_running: Arc<AtomicBool>,
     status: String,
     fps_counter: FPSCounter,
     resolution: (u32, u32),
@@ -52,13 +48,12 @@ impl FPSCounter {
 
 impl DeskHopMirrorApp {
     fn new(_cc: &eframe::CreationContext<'_>) -> Self {
-        let camera = Arc::new(Mutex::new(None));
-        let latest_frame = Arc::new(Mutex::new(None));
+        let frame_buffer = Arc::new(SharedSwapBuffer::new());
+        let camera_running = Arc::new(AtomicBool::new(false));
 
         Self {
-            camera,
-            latest_frame,
-            camera_running: false,
+            frame_buffer,
+            camera_running,
             status: "Ready".to_string(),
             fps_counter: FPSCounter::new(),
             resolution: (640, 480),
@@ -66,60 +61,55 @@ impl DeskHopMirrorApp {
     }
 
     fn start_camera(&mut self) {
-        if self.camera_running {
+        if self.camera_running.load(Ordering::SeqCst) {
             return;
         }
 
         self.status = "Starting camera...".to_string();
 
-        match CameraCapture::new(
-            CameraIndex::Default,
-            RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestResolution),
-        ) {
-            Ok(mut cam) => {
-                let (width, height) = cam.resolution();
-                self.resolution = (width, height);
+        let buffer = self.frame_buffer.clone();
+        let running = self.camera_running.clone();
 
-                let frame_tx = self.latest_frame.clone();
-                let status_tx = self.camera.clone();
-                let status_str = self.status.clone();
+        std::thread::spawn(move || {
+            let mut cam = match CameraCapture::new(
+                CameraIndex::default(),
+                RequestedFormat::new::<RgbFormat>(
+                    nokhwa::utils::RequestedFormatType::AbsoluteHighestResolution,
+                ),
+            ) {
+                Ok(cam) => cam,
+                Err(_) => return,
+            };
 
-                std::thread::spawn(move || {
-                    loop {
-                        match cam.next_frame() {
-                            Ok(frame) => {
-                                let color_image = egui::ColorImage::from_rgb(
-                                    [frame.width(), frame.height()],
-                                    frame.to_vec(),
-                                );
-                                *frame_tx.lock() = Some(color_image);
-                            }
-                            Err(_) => break,
-                        }
+            let (_width, _height) = cam.resolution();
+            running.store(true, Ordering::SeqCst);
+
+            while running.load(Ordering::SeqCst) {
+                match cam.next_frame() {
+                    Ok(frame) => {
+                        let color_image = Arc::new(egui::ColorImage::from_rgb(
+                            [frame.width() as usize, frame.height() as usize],
+                            &frame.to_vec(),
+                        ));
+                        buffer.write(color_image);
                     }
-
-                    let mut cam_guard = status_tx.lock();
-                    cam_guard.take();
-                });
-
-                self.camera.lock().replace(cam);
-                self.camera_running = true;
-                self.status = format!("Camera running ({}x{})", width, height);
+                    Err(_) => break,
+                }
             }
-            Err(e) => {
-                self.status = format!("Camera error: {e}");
-            }
-        }
+
+            running.store(false, Ordering::SeqCst);
+        });
+
+        self.camera_running.store(true, Ordering::SeqCst);
+        self.status = "Camera running".to_string();
     }
 
     fn stop_camera(&mut self) {
-        if !self.camera_running {
+        if !self.camera_running.load(Ordering::SeqCst) {
             return;
         }
 
-        self.camera_running = false;
-        self.camera.lock().take();
-        self.latest_frame.lock().take();
+        self.camera_running.store(false, Ordering::SeqCst);
         self.status = "Camera stopped".to_string();
     }
 }
@@ -140,37 +130,27 @@ impl eframe::App for DeskHopMirrorApp {
             });
 
             ui.label(format!("Status: {}", self.status));
-            ui.label(format!("Resolution: {}x{}", self.resolution.0, self.resolution.1));
 
-            if self.camera_running {
-                self.fps_counter.tick();
-                ui.label(format!("FPS: {:.1}", self.fps_counter.fps));
-            }
+            let running = self.camera_running.load(Ordering::SeqCst);
+            if running {
+                    if let Some(frame) = self.frame_buffer.read() {
+                        let (width, height) = (frame.width() as u32, frame.height() as u32);
+                        self.resolution = (width, height);
 
-            ui.separator();
+                    self.fps_counter.tick();
+                    ui.label(format!("Resolution: {}x{}", width, height));
+                    ui.label(format!("FPS: {:.1}", self.fps_counter.fps));
 
-            let frame = self.latest_frame.lock();
-            if let Some(color_image) = frame.as_ref() {
-                let texture = ui.ctx().load_texture(
-                    "camera_frame",
-                    color_image.clone(),
-                    TextureOptions::LINEAR,
-                );
+                    let texture = ui.ctx().load_texture(
+                        "camera_frame",
+                        frame.as_ref().clone(),
+                        TextureOptions::LINEAR,
+                    );
 
-                let available_size = ui.available_size();
-                let aspect_ratio = color_image.width() as f32 / color_image.height() as f32;
-
-                let display_size = if available_size.x / available_size.y > aspect_ratio {
-                    Vec2::new(available_size.y * aspect_ratio, available_size.y)
-                } else {
-                    Vec2::new(available_size.x, available_size.x / aspect_ratio)
-                };
-
-                ui.image(TextureHandle::from(texture), display_size);
+                    ui.image(&texture);
+                }
             } else {
-                ui.centered_and_justified(|ui| {
-                    ui.label("Camera preview will appear here");
-                });
+                ui.label("Camera preview will appear here");
             }
         });
     }
@@ -180,13 +160,13 @@ fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt::init();
 
     let options = eframe::NativeOptions {
-        initial_window_size: Some(Vec2::new(800.0, 600.0)),
+        viewport: egui::ViewportBuilder::default().with_inner_size(Vec2::new(800.0, 600.0)),
         ..Default::default()
     };
 
     eframe::run_native(
         "DeskHop Mirror",
         options,
-        Box::new(|cc| Box::new(DeskHopMirrorApp::new(cc))),
+        Box::new(|cc| Ok(Box::new(DeskHopMirrorApp::new(cc)))),
     )
 }

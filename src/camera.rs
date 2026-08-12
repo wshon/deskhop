@@ -1,10 +1,11 @@
 use std::sync::Arc;
-use std::thread;
+use std::sync::Mutex;
 use thiserror::Error;
 
 use nokhwa::pixel_format::RgbFormat;
-use nokhwa::utils::{CameraIndex, RequestedFormat, RequestedFormatType};
+use nokhwa::utils::{CameraIndex, RequestedFormat};
 use nokhwa::Camera;
+use egui::ColorImage;
 
 #[derive(Debug, Error)]
 pub enum CameraError {
@@ -19,7 +20,6 @@ pub struct CameraCapture {
     camera: Camera,
     width: u32,
     height: u32,
-    running: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl CameraCapture {
@@ -34,16 +34,13 @@ impl CameraCapture {
             .open_stream()
             .map_err(|e| CameraError::InitError(e.to_string()))?;
 
-        let (width, height) = camera
-            .camera_format()
-            .map(|f| (f.width(), f.height()))
-            .unwrap_or((640, 480));
+        let format = camera.camera_format();
+        let (width, height) = (format.width(), format.height());
 
         Ok(Self {
             camera,
             width,
             height,
-            running: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         })
     }
 
@@ -66,15 +63,10 @@ impl CameraCapture {
             height: decoded.height(),
         })
     }
-
-    pub fn is_running(&self) -> bool {
-        self.running.load(std::sync::atomic::Ordering::Relaxed)
-    }
 }
 
 impl Drop for CameraCapture {
     fn drop(&mut self) {
-        self.running.store(false, std::sync::atomic::Ordering::Relaxed);
         let _ = self.camera.stop_stream();
     }
 }
@@ -96,5 +88,49 @@ impl Frame {
 
     pub fn to_vec(&self) -> Vec<u8> {
         self.data.clone()
+    }
+}
+
+pub struct SwapBuffer {
+    buffers: [Option<Arc<ColorImage>>; 2],
+    write_index: usize,
+}
+
+impl SwapBuffer {
+    pub fn new() -> Self {
+        Self {
+            buffers: [None, None],
+            write_index: 0,
+        }
+    }
+
+    pub fn write(&mut self, frame: Arc<ColorImage>) {
+        self.buffers[self.write_index] = Some(frame);
+        self.write_index ^= 1;
+    }
+
+    pub fn read(&self) -> Option<Arc<ColorImage>> {
+        let read_idx = self.write_index ^ 1;
+        self.buffers[read_idx].clone()
+    }
+}
+
+pub struct SharedSwapBuffer {
+    inner: Mutex<SwapBuffer>,
+}
+
+impl SharedSwapBuffer {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(SwapBuffer::new()),
+        }
+    }
+
+    pub fn write(&self, frame: Arc<ColorImage>) {
+        self.inner.lock().unwrap().write(frame);
+    }
+
+    pub fn read(&self) -> Option<Arc<ColorImage>> {
+        self.inner.lock().unwrap().read()
     }
 }
