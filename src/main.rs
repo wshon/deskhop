@@ -1,7 +1,7 @@
 #![warn(clippy::all)]
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Instant;
 
 use eframe::egui::{self, TextureOptions, Vec2};
@@ -15,7 +15,8 @@ struct DeskHopMirrorApp {
     frame_buffer: Arc<SharedSwapBuffer>,
     camera_running: Arc<AtomicBool>,
     status: String,
-    fps_counter: FPSCounter,
+    ui_fps_counter: FPSCounter,
+    camera_fps: Arc<CameraFpsCounter>,
     resolution: (u32, u32),
     texture_handle: Option<egui::TextureHandle>,
 }
@@ -47,16 +48,49 @@ impl FPSCounter {
     }
 }
 
+struct CameraFpsCounter {
+    frames: AtomicU32,
+    last_update: Instant,
+    fps: AtomicU32,
+}
+
+impl CameraFpsCounter {
+    fn new() -> Self {
+        Self {
+            frames: AtomicU32::new(0),
+            last_update: Instant::now(),
+            fps: AtomicU32::new(0),
+        }
+    }
+
+    fn tick(&self) {
+        self.frames.fetch_add(1, Ordering::Relaxed);
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last_update).as_secs_f32();
+        if elapsed >= 1.0 {
+            let count = self.frames.swap(0, Ordering::Relaxed);
+            let fps = (count as f32 / elapsed).round() as u32;
+            self.fps.store(fps, Ordering::Relaxed);
+        }
+    }
+
+    fn fps(&self) -> u32 {
+        self.fps.load(Ordering::Relaxed)
+    }
+}
+
 impl DeskHopMirrorApp {
     fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         let frame_buffer = Arc::new(SharedSwapBuffer::new());
         let camera_running = Arc::new(AtomicBool::new(false));
+        let camera_fps = Arc::new(CameraFpsCounter::new());
 
         Self {
             frame_buffer,
             camera_running,
             status: "Ready".to_string(),
-            fps_counter: FPSCounter::new(),
+            ui_fps_counter: FPSCounter::new(),
+            camera_fps,
             resolution: (640, 480),
             texture_handle: None,
         }
@@ -71,6 +105,7 @@ impl DeskHopMirrorApp {
 
         let buffer = self.frame_buffer.clone();
         let running = self.camera_running.clone();
+        let camera_fps = self.camera_fps.clone();
 
         std::thread::spawn(move || {
             let mut cam = match CameraCapture::new(
@@ -89,6 +124,7 @@ impl DeskHopMirrorApp {
             while running.load(Ordering::SeqCst) {
                 match cam.next_frame() {
                     Ok(frame) => {
+                        camera_fps.tick();
                         let color_image = Arc::new(egui::ColorImage::from_rgb(
                             [frame.width() as usize, frame.height() as usize],
                             &frame.to_vec(),
@@ -140,9 +176,10 @@ impl eframe::App for DeskHopMirrorApp {
                     let (width, height) = (frame.width() as u32, frame.height() as u32);
                     self.resolution = (width, height);
 
-                    self.fps_counter.tick();
+                    self.ui_fps_counter.tick();
                     ui.label(format!("Resolution: {}x{}", width, height));
-                    ui.label(format!("FPS: {:.1}", self.fps_counter.fps));
+                    ui.label(format!("Camera FPS: {}", self.camera_fps.fps()));
+                    ui.label(format!("UI FPS: {:.1}", self.ui_fps_counter.fps));
 
                     match &mut self.texture_handle {
                         Some(handle) => {
