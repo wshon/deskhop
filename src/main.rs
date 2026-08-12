@@ -17,6 +17,7 @@ struct DeskHopMirrorApp {
     status: String,
     fps_counter: FPSCounter,
     resolution: (u32, u32),
+    texture_handle: Option<egui::TextureHandle>,
 }
 
 struct FPSCounter {
@@ -57,6 +58,7 @@ impl DeskHopMirrorApp {
             status: "Ready".to_string(),
             fps_counter: FPSCounter::new(),
             resolution: (640, 480),
+            texture_handle: None,
         }
     }
 
@@ -110,6 +112,7 @@ impl DeskHopMirrorApp {
         }
 
         self.camera_running.store(false, Ordering::SeqCst);
+        self.texture_handle = None;
         self.status = "Camera stopped".to_string();
     }
 }
@@ -133,21 +136,32 @@ impl eframe::App for DeskHopMirrorApp {
 
             let running = self.camera_running.load(Ordering::SeqCst);
             if running {
-                    if let Some(frame) = self.frame_buffer.read() {
-                        let (width, height) = (frame.width() as u32, frame.height() as u32);
-                        self.resolution = (width, height);
+                if let Some(frame) = self.frame_buffer.read() {
+                    let (width, height) = (frame.width() as u32, frame.height() as u32);
+                    self.resolution = (width, height);
 
                     self.fps_counter.tick();
                     ui.label(format!("Resolution: {}x{}", width, height));
                     ui.label(format!("FPS: {:.1}", self.fps_counter.fps));
 
-                    let texture = ui.ctx().load_texture(
-                        "camera_frame",
-                        frame.as_ref().clone(),
-                        TextureOptions::LINEAR,
-                    );
+                    match &mut self.texture_handle {
+                        Some(handle) => {
+                            handle.set(frame.as_ref().clone(), TextureOptions::LINEAR);
+                        }
+                        None => {
+                            self.texture_handle = Some(
+                                ui.ctx().load_texture(
+                                    "camera_frame",
+                                    frame.as_ref().clone(),
+                                    TextureOptions::LINEAR,
+                                ),
+                            );
+                        }
+                    }
 
-                    ui.image(&texture);
+                    if let Some(handle) = &self.texture_handle {
+                        ui.image(handle);
+                    }
                 }
             } else {
                 ui.label("Camera preview will appear here");
