@@ -9,7 +9,7 @@ use nokhwa::pixel_format::RgbFormat;
 use nokhwa::utils::{CameraIndex, RequestedFormat};
 
 mod camera;
-use camera::{CameraCapture, SharedSwapBuffer};
+use camera::{CameraCapture, SharedSwapBuffer, TimestampedFrame};
 
 struct DeskHopMirrorApp {
     frame_buffer: Arc<SharedSwapBuffer>,
@@ -19,6 +19,7 @@ struct DeskHopMirrorApp {
     camera_fps: Arc<CameraFpsCounter>,
     resolution: (u32, u32),
     texture_handle: Option<egui::TextureHandle>,
+    latency_ms: Option<f32>,
 }
 
 struct FPSCounter {
@@ -93,6 +94,7 @@ impl DeskHopMirrorApp {
             camera_fps,
             resolution: (640, 480),
             texture_handle: None,
+            latency_ms: None,
         }
     }
 
@@ -115,31 +117,53 @@ impl DeskHopMirrorApp {
                 ),
             ) {
                 Ok(cam) => cam,
-                Err(_) => return,
+                Err(e) => {
+                    eprintln!("Camera init error: {e}");
+                    return;
+                }
             };
 
             let (_width, _height) = cam.resolution();
             running.store(true, Ordering::SeqCst);
 
+            let mut frame_count = 0u32;
+
             while running.load(Ordering::SeqCst) {
                 match cam.next_frame() {
                     Ok(frame) => {
                         camera_fps.tick();
+                        frame_count += 1;
+
+                        if frame_count % 30 == 0 {
+                            eprintln!("Camera captured frame #{}: {}x{}", frame_count, frame.width(), frame.height());
+                        }
+
                         let color_image = Arc::new(egui::ColorImage::from_rgb(
                             [frame.width() as usize, frame.height() as usize],
                             &frame.to_vec(),
                         ));
-                        buffer.write(color_image);
+
+                        let timestamped = TimestampedFrame {
+                            frame: color_image,
+                            capture_time: Instant::now(),
+                        };
+
+                        buffer.write(Arc::new(timestamped));
                     }
-                    Err(_) => break,
+                    Err(e) => {
+                        eprintln!("Camera frame error: {e}");
+                        break;
+                    }
                 }
             }
 
+            eprintln!("Camera thread stopped, total frames: {}", frame_count);
             running.store(false, Ordering::SeqCst);
         });
 
         self.camera_running.store(true, Ordering::SeqCst);
         self.status = "Camera running".to_string();
+        eprintln!("Camera started, waiting for frames...");
     }
 
     fn stop_camera(&mut self) {
@@ -149,7 +173,9 @@ impl DeskHopMirrorApp {
 
         self.camera_running.store(false, Ordering::SeqCst);
         self.texture_handle = None;
+        self.latency_ms = None;
         self.status = "Camera stopped".to_string();
+        eprintln!("Camera stopped");
     }
 }
 
@@ -172,14 +198,20 @@ impl eframe::App for DeskHopMirrorApp {
 
             let running = self.camera_running.load(Ordering::SeqCst);
             if running {
-                if let Some(frame) = self.frame_buffer.read() {
+                if let Some(timestamped) = self.frame_buffer.read() {
+                    let frame = &timestamped.frame;
                     let (width, height) = (frame.width() as u32, frame.height() as u32);
                     self.resolution = (width, height);
+
+                    let now = Instant::now();
+                    let latency = now.duration_since(timestamped.capture_time).as_secs_f32() * 1000.0;
+                    self.latency_ms = Some(latency);
 
                     self.ui_fps_counter.tick();
                     ui.label(format!("Resolution: {}x{}", width, height));
                     ui.label(format!("Camera FPS: {}", self.camera_fps.fps()));
                     ui.label(format!("UI FPS: {:.1}", self.ui_fps_counter.fps));
+                    ui.label(format!("Latency: {:.1}ms", latency));
 
                     match &mut self.texture_handle {
                         Some(handle) => {
@@ -193,12 +225,15 @@ impl eframe::App for DeskHopMirrorApp {
                                     TextureOptions::LINEAR,
                                 ),
                             );
+                            eprintln!("Texture created: {}x{}", width, height);
                         }
                     }
 
                     if let Some(handle) = &self.texture_handle {
                         ui.image(handle);
                     }
+                } else {
+                    ui.label("Waiting for camera frames...");
                 }
             } else {
                 ui.label("Camera preview will appear here");

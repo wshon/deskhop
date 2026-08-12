@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::Instant;
 use thiserror::Error;
 
 use nokhwa::pixel_format::RgbFormat;
@@ -91,8 +92,13 @@ impl Frame {
     }
 }
 
+pub struct TimestampedFrame {
+    pub frame: Arc<ColorImage>,
+    pub capture_time: Instant,
+}
+
 pub struct SwapBuffer {
-    buffers: [Option<Arc<ColorImage>>; 2],
+    buffers: [Option<Arc<TimestampedFrame>>; 2],
     write_index: usize,
 }
 
@@ -104,12 +110,12 @@ impl SwapBuffer {
         }
     }
 
-    pub fn write(&mut self, frame: Arc<ColorImage>) {
+    pub fn write(&mut self, frame: Arc<TimestampedFrame>) {
         self.buffers[self.write_index] = Some(frame);
         self.write_index ^= 1;
     }
 
-    pub fn read(&self) -> Option<Arc<ColorImage>> {
+    pub fn read(&self) -> Option<Arc<TimestampedFrame>> {
         let read_idx = self.write_index ^ 1;
         self.buffers[read_idx].clone()
     }
@@ -126,11 +132,11 @@ impl SharedSwapBuffer {
         }
     }
 
-    pub fn write(&self, frame: Arc<ColorImage>) {
+    pub fn write(&self, frame: Arc<TimestampedFrame>) {
         self.inner.lock().unwrap().write(frame);
     }
 
-    pub fn read(&self) -> Option<Arc<ColorImage>> {
+    pub fn read(&self) -> Option<Arc<TimestampedFrame>> {
         self.inner.lock().unwrap().read()
     }
 }
