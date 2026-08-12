@@ -204,6 +204,10 @@ impl eframe::App for DeskHopMirrorApp {
                 ui.label("Camera preview will appear here");
             }
         });
+
+        if self.camera_running.load(Ordering::SeqCst) {
+            ctx.request_repaint();
+        }
     }
 }
 
