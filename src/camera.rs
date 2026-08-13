@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -149,15 +149,15 @@ unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, heig
 
         let y_shuf = _mm_set_epi8(
             -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
-            14i8, 12i8, 10i8, 8i8, 6i8, 4i8, 2i8, 0i8
+            0i8, 2i8, 4i8, 6i8, 8i8, 10i8, 12i8, 14i8
         );
         let u_shuf = _mm_set_epi8(
             -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
-            -128i8, -128i8, -128i8, -128i8, 13i8, 9i8, 5i8, 1i8
+            1i8, 5i8, 9i8, 13i8, -128i8, -128i8, -128i8, -128i8
         );
         let v_shuf = _mm_set_epi8(
             -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
-            -128i8, -128i8, -128i8, -128i8, 15i8, 11i8, 7i8, 3i8
+            3i8, 7i8, 11i8, 15i8, -128i8, -128i8, -128i8, -128i8
         );
 
         let y_shuffled = _mm_shuffle_epi8(chunk, y_shuf);
@@ -893,12 +893,19 @@ impl GpuDecoder {
 
         self.queue.submit(std::iter::once(encoder.finish()));
 
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-        let barrier_clone = barrier.clone();
+        let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ready_clone = ready.clone();
         staging_buffer.slice(..).map_async(wgpu::MapMode::Read, move |_| {
-            barrier_clone.wait();
+            ready_clone.store(true, Ordering::Relaxed);
         });
-        barrier.wait();
+
+        loop {
+            self.device.poll(wgpu::Maintain::Poll);
+            if ready.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::yield_now();
+        }
 
         let rgba = staging_buffer.slice(..).get_mapped_range().to_vec();
         staging_buffer.unmap();
