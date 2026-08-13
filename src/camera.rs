@@ -1066,6 +1066,79 @@ mod tests {
         yuyv
     }
 
+    /// 生成红、绿、蓝、白、黑五色纵向纯色条纹的 YUYV 数据。
+    /// 每根条纹宽 `stripe_width` 像素（U/V 取自像素对的第一个/第二个颜色，与
+    /// make_test_yuyv 保持一致，也与所有解码器共享色度的约定一致）。
+    fn make_stripe_yuyv(width: usize, height: usize, stripe_width: usize) -> Vec<u8> {
+        const COLORS: [(u8, u8, u8); 5] = [
+            (255, 0, 0),     // 红
+            (0, 255, 0),     // 绿
+            (0, 0, 255),     // 蓝
+            (255, 255, 255), // 白
+            (0, 0, 0),       // 黑
+        ];
+        let stripe_width = stripe_width.max(1);
+        let mut yuyv = Vec::with_capacity(width * height * 2);
+        for _y in 0..height {
+            for x in (0..width).step_by(2) {
+                let (r0, g0, b0) = COLORS[(x / stripe_width) % COLORS.len()];
+                let (r1, g1, b1) = COLORS[((x + 1) / stripe_width) % COLORS.len()];
+                let (y0, u, _) = rgb_to_yuv(r0, g0, b0);
+                let (y1, _, v) = rgb_to_yuv(r1, g1, b1);
+                yuyv.push(y0);
+                yuyv.push(u);
+                yuyv.push(y1);
+                yuyv.push(v);
+            }
+        }
+        yuyv
+    }
+
+    /// 用传入的 GpuDecoder 解码并返回扁平 RGB 字节（复用同一个 wgpu 设备）。
+    fn gpu_decode_with(
+        decoder: &mut GpuDecoder,
+        yuyv: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Vec<u8> {
+        let img = decoder.decode(yuyv, width, height).expect("GPU decode failed");
+        img.pixels
+            .iter()
+            .flat_map(|c| [c.r(), c.g(), c.b()])
+            .collect()
+    }
+
+    /// 校验 Scalar / SIMD / Nokhwa 三个 CPU 路径输出一致。
+    fn check_stripe_cpu(width: usize, height: usize, stripe_width: usize) {
+        let yuyv = make_stripe_yuyv(width, height, stripe_width);
+
+        let mut scalar_out = vec![0u8; width * height * 3];
+        decode_yuyv_to_rgb_scalar(&yuyv, &mut scalar_out, width, height);
+
+        let mut simd_out = vec![0u8; width * height * 3];
+        decode_yuyv_to_rgb_simd(&yuyv, &mut simd_out, width, height, true);
+        assert_eq!(
+            scalar_out, simd_out,
+            "SIMD mismatch @ {}x{} stripe={}",
+            width, height, stripe_width
+        );
+
+        let buffer = nokhwa::Buffer::new(
+            nokhwa::utils::Resolution::new(width as u32, height as u32),
+            &yuyv,
+            nokhwa::utils::FrameFormat::YUYV,
+        );
+        let nokhwa_out = buffer
+            .decode_image::<nokhwa::pixel_format::RgbFormat>()
+            .unwrap()
+            .to_vec();
+        assert_eq!(
+            scalar_out, nokhwa_out,
+            "Nokhwa mismatch @ {}x{} stripe={}",
+            width, height, stripe_width
+        );
+    }
+
     #[test]
     fn test_scalar_vs_simd() {
         let width = 4usize;
@@ -1121,9 +1194,59 @@ mod tests {
             std::sync::Arc::new(queue),
             wgpu::TextureFormat::Rgba8Unorm,
         );
-        let gpu_img = gpu_decoder.decode(&yuyv, width, height)
-            .expect("GPU decode failed");
+        let gpu_out = gpu_decode_with(&mut gpu_decoder, &yuyv, width, height);
 
-        assert_eq!(scalar_out, gpu_img.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect::<Vec<u8>>(), "Scalar and GPU outputs must match");
+        assert_eq!(scalar_out, gpu_out, "Scalar and GPU outputs must match");
+    }
+
+    /// 纯色条纹图（红绿蓝白黑）的 CPU 三路径一致性测试，覆盖多种尺寸，
+    /// 其中宽度非 4 的倍数用于触发 SIMD 的尾部标量路径。
+    #[test]
+    fn test_stripe_cpu_consistency() {
+        check_stripe_cpu(32, 8, 4);
+        check_stripe_cpu(32, 8, 2);
+        check_stripe_cpu(32, 8, 1);
+        check_stripe_cpu(18, 6, 4);
+        check_stripe_cpu(16, 32, 4);
+        check_stripe_cpu(8, 8, 5);
+    }
+
+    /// 纯色条纹图（红绿蓝白黑）的 GPU 与 Scalar 一致性测试，复用同一个
+    /// wgpu 设备实例，覆盖多种尺寸。
+    #[test]
+    fn test_stripe_gpu_vs_scalar() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("Failed to get adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
+            .expect("Failed to get device");
+        let mut gpu_decoder = GpuDecoder::new(
+            std::sync::Arc::new(device),
+            std::sync::Arc::new(queue),
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+
+        for (width, height, stripe_width) in [
+            (32u32, 8u32, 4usize),
+            (32, 8, 1),
+            (18, 6, 4),
+            (16, 16, 2),
+        ] {
+            let yuyv = make_stripe_yuyv(width as usize, height as usize, stripe_width);
+            let mut scalar_out = vec![0u8; width as usize * height as usize * 3];
+            decode_yuyv_to_rgb_scalar(
+                &yuyv,
+                &mut scalar_out,
+                width as usize,
+                height as usize,
+            );
+
+            let gpu_out = gpu_decode_with(&mut gpu_decoder, &yuyv, width, height);
+            assert_eq!(
+                scalar_out, gpu_out,
+                "GPU mismatch @ {}x{} stripe={}",
+                width, height, stripe_width
+            );
+        }
     }
 }
