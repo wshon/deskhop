@@ -117,18 +117,15 @@ fn decode_yuyv_to_rgb_scalar(src: &[u8], dst: &mut [u8], width: usize, height: u
 }
 
 #[inline]
-fn decode_yuyv_to_rgb_simd(src: &[u8], dst: &mut [u8], width: usize, height: usize) {
+fn decode_yuyv_to_rgb_simd(src: &[u8], dst: &mut [u8], width: usize, height: usize, avx2: bool) {
     let pixel_count = width * height;
     if dst.len() < pixel_count * 3 {
         return;
     }
 
-    #[cfg(target_arch = "x86_64")]
-    {
-        if is_x86_feature_detected!("avx2") {
-            unsafe { decode_yuyv_to_rgb_avx2(src, dst, width, height) };
-            return;
-        }
+    if avx2 {
+        unsafe { decode_yuyv_to_rgb_avx2(src, dst, width, height) };
+        return;
     }
 
     decode_yuyv_to_rgb_scalar(src, dst, width, height);
@@ -280,6 +277,7 @@ pub struct CameraCapture {
     width: u32,
     height: u32,
     decoder: Decoder,
+    avx2_available: bool,
 }
 
 impl CameraCapture {
@@ -309,6 +307,7 @@ impl CameraCapture {
             width,
             height,
             decoder,
+            avx2_available: is_x86_feature_detected!("avx2"),
         })
     }
 
@@ -357,7 +356,7 @@ impl CameraCapture {
                 decode_yuyv_to_rgb_scalar(raw, &mut rgb, width, height);
             }
             Decoder::Simd => {
-                decode_yuyv_to_rgb_simd(raw, &mut rgb, width, height);
+                decode_yuyv_to_rgb_simd(raw, &mut rgb, width, height, self.avx2_available);
             }
         }
         let decode_ms = decode_t0.elapsed().as_secs_f32() * 1000.0;
