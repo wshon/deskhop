@@ -608,7 +608,12 @@ pub struct GpuDecoder {
     y_texture: wgpu::Texture,
     uv_texture: wgpu::Texture,
     output_texture: wgpu::Texture,
-    staging_buffer: wgpu::Buffer,
+    /// 双缓冲 staging：本帧提交到 `pending` 后立即返回，下一帧再映射 `ready`
+    /// （上一帧已提交的缓冲），从而把 GPU→CPU 的同步等待从关键路径移除。
+    staging_buffers: Vec<wgpu::Buffer>,
+    pending: usize,
+    ready: usize,
+    initialized: bool,
     bind_group: wgpu::BindGroup,
     sampler: wgpu::Sampler,
     width: u32,
@@ -849,12 +854,20 @@ impl GpuDecoder {
             ],
         });
 
-        let staging_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("YUV readback staging buffer"),
-            size: 0,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let staging_buffers = vec![
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("YUV readback staging buffer A"),
+                size: 0,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("YUV readback staging buffer B"),
+                size: 0,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        ];
 
         Self {
             device,
@@ -864,7 +877,10 @@ impl GpuDecoder {
             y_texture,
             uv_texture,
             output_texture,
-            staging_buffer,
+            staging_buffers,
+            pending: 0,
+            ready: 1,
+            initialized: false,
             bind_group,
             sampler,
             width: 0,
@@ -1019,7 +1035,7 @@ impl GpuDecoder {
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::ImageCopyBuffer {
-                buffer: &self.staging_buffer,
+                buffer: &self.staging_buffers[self.pending],
                 layout: wgpu::ImageDataLayout {
                     offset: 0,
                     bytes_per_row: Some(bytes_per_row as u32),
@@ -1035,38 +1051,59 @@ impl GpuDecoder {
 
         self.queue.submit(std::iter::once(encoder.finish()));
 
-        let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let ready_clone = ready.clone();
-        self.staging_buffer.slice(..).map_async(wgpu::MapMode::Read, move |_| {
-            ready_clone.store(true, Ordering::Relaxed);
-        });
+        // 双缓冲回读：本帧的渲染结果提交到 pending，下一帧才需要读取。
+        // 因此这里映射的是上一帧提交的 ready 缓冲，GPU 通常已有一整帧时间
+        // 完成，poll 会立即返回，不再阻塞 UI 线程等待 GPU→CPU 往返。
+        let prev = self.ready;
+        if self.initialized {
+            let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let done_clone = done.clone();
+            self.staging_buffers[prev]
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |_| {
+                    done_clone.store(true, Ordering::Relaxed);
+                });
 
-        loop {
-            self.device.poll(wgpu::Maintain::Poll);
-            if ready.load(Ordering::Relaxed) {
-                break;
+            loop {
+                self.device.poll(wgpu::Maintain::Poll);
+                if done.load(Ordering::Relaxed) {
+                    break;
+                }
+                std::thread::yield_now();
             }
-            std::thread::yield_now();
+
+            let rgba = self.staging_buffers[prev].slice(..).get_mapped_range().to_vec();
+            self.staging_buffers[prev].unmap();
+
+            // staging buffer 的行步长是 256 对齐后的 bytes_per_row，每行只有前
+            // width*4 字节是真实 RGBA，其余是 padding。必须按行偏移（row * row_pitch）
+            // 定位，每行只取 width 个像素，否则会把 padding 垃圾当像素读出来。
+            let row_pitch = bytes_per_row as usize;
+            let mut pixels = Vec::with_capacity(pixel_count);
+            for row in 0..height as usize {
+                let row_start = row * row_pitch;
+                for col in 0..width as usize {
+                    let i = row_start + col * 4;
+                    pixels.push(egui::Color32::from_rgb(rgba[i], rgba[i + 1], rgba[i + 2]));
+                }
+            }
+
+            self.ready = self.pending;
+            self.pending = prev;
+            self.initialized = true;
+            return Ok(egui::ColorImage {
+                size: [width as usize, height as usize],
+                pixels,
+            });
         }
 
-        let rgba = self.staging_buffer.slice(..).get_mapped_range().to_vec();
-        self.staging_buffer.unmap();
-
-        // staging buffer 的行步长是 256 对齐后的 bytes_per_row，每行只有前
-        // width*4 字节是真实 RGBA，其余是 padding。必须按行偏移（row * row_pitch）
-        // 定位，每行只取 width 个像素，否则会把 padding 垃圾当像素读出来。
-        let row_pitch = bytes_per_row as usize;
-        let mut pixels = Vec::with_capacity(pixel_count);
-        for row in 0..height as usize {
-            let row_start = row * row_pitch;
-            for col in 0..width as usize {
-                let i = row_start + col * 4;
-                pixels.push(egui::Color32::from_rgb(rgba[i], rgba[i + 1], rgba[i + 2]));
-            }
-        }
+        // 首帧：上一帧尚无数据，返回一帧黑色占位，同时记录 pending 为已提交。
+        self.ready = self.pending;
+        self.pending = prev;
+        self.initialized = true;
         Ok(egui::ColorImage {
             size: [width as usize, height as usize],
-            pixels,
+            pixels: vec![egui::Color32::BLACK; pixel_count],
         })
     }
 
@@ -1131,12 +1168,24 @@ impl GpuDecoder {
         self.y_padded.resize(y_padded_len, 0);
         self.uv_padded.resize(uv_padded_len, 0);
 
-        self.staging_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("YUV readback staging buffer"),
-            size: self.bytes_per_row * height as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let staging_size = self.bytes_per_row * height as u64;
+        self.staging_buffers = vec![
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("YUV readback staging buffer A"),
+                size: staging_size,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("YUV readback staging buffer B"),
+                size: staging_size,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        ];
+        self.pending = 0;
+        self.ready = 1;
+        self.initialized = false;
 
         self.bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("YUV bind group"),
@@ -1247,12 +1296,16 @@ mod tests {
     }
 
     /// 用传入的 GpuDecoder 解码并返回扁平 RGB 字节（复用同一个 wgpu 设备）。
+    /// 双缓冲回读下首帧返回黑色占位，因此先做一次预热解码再取真实结果。
     fn gpu_decode_with(
         decoder: &mut GpuDecoder,
         yuyv: &[u8],
         width: u32,
         height: u32,
     ) -> Vec<u8> {
+        decoder
+            .decode(yuyv, width, height)
+            .expect("GPU decode warmup failed");
         let img = decoder.decode(yuyv, width, height).expect("GPU decode failed");
         img.pixels
             .iter()
@@ -1465,10 +1518,13 @@ mod tests {
         let height = 480u32;
         let yuyv = make_stripe_yuyv(width as usize, height as usize, 8);
 
+        // 预热：双缓冲首帧返回占位，先提交一帧再开始计时。
+        gpu_decode_with(&mut gpu_decoder, &yuyv, width, height);
+
         let iters: u32 = if cfg!(debug_assertions) { 10 } else { 100 };
         let start = std::time::Instant::now();
         for _ in 0..iters {
-            let img = gpu_decode_with(&mut gpu_decoder, &yuyv, width, height);
+            let img = gpu_decoder.decode(&yuyv, width, height).expect("GPU decode failed");
             std::hint::black_box(&img);
         }
         let elapsed = start.elapsed().as_secs_f64() / iters as f64;
