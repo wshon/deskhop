@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -95,6 +96,54 @@ impl Frame {
 pub struct TimestampedFrame {
     pub frame: Arc<ColorImage>,
     pub capture_time: Instant,
+}
+
+pub struct InterFrameInterval {
+    last_time: Mutex<Option<Instant>>,
+    interval_ms: AtomicU32,
+}
+
+impl InterFrameInterval {
+    pub fn new() -> Self {
+        Self {
+            last_time: Mutex::new(None),
+            interval_ms: AtomicU32::new(0),
+        }
+    }
+
+    pub fn tick(&self) {
+        let now = Instant::now();
+        let mut last = self.last_time.lock().unwrap();
+        if let Some(prev) = *last {
+            let interval = now.duration_since(prev).as_secs_f32() * 1000.0;
+            self.interval_ms.store(interval as u32, Ordering::Relaxed);
+        }
+        *last = Some(now);
+    }
+
+    pub fn interval_ms(&self) -> u32 {
+        self.interval_ms.load(Ordering::Relaxed)
+    }
+}
+
+pub struct SharedInterFrameInterval {
+    inner: Mutex<InterFrameInterval>,
+}
+
+impl SharedInterFrameInterval {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(InterFrameInterval::new()),
+        }
+    }
+
+    pub fn tick(&self) {
+        self.inner.lock().unwrap().tick();
+    }
+
+    pub fn interval_ms(&self) -> u32 {
+        self.inner.lock().unwrap().interval_ms()
+    }
 }
 
 pub struct SwapBuffer {

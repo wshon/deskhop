@@ -9,7 +9,7 @@ use nokhwa::pixel_format::RgbFormat;
 use nokhwa::utils::{CameraIndex, RequestedFormat};
 
 mod camera;
-use camera::{CameraCapture, SharedSwapBuffer, TimestampedFrame};
+use camera::{CameraCapture, SharedInterFrameInterval, SharedSwapBuffer, TimestampedFrame};
 
 struct DeskHopMirrorApp {
     frame_buffer: Arc<SharedSwapBuffer>,
@@ -17,9 +17,9 @@ struct DeskHopMirrorApp {
     status: String,
     ui_fps_counter: FPSCounter,
     camera_fps: Arc<CameraFpsCounter>,
+    inter_frame_interval: Arc<SharedInterFrameInterval>,
     resolution: (u32, u32),
     texture_handle: Option<egui::TextureHandle>,
-    latency_ms: Option<f32>,
 }
 
 struct FPSCounter {
@@ -85,6 +85,7 @@ impl DeskHopMirrorApp {
         let frame_buffer = Arc::new(SharedSwapBuffer::new());
         let camera_running = Arc::new(AtomicBool::new(false));
         let camera_fps = Arc::new(CameraFpsCounter::new());
+        let inter_frame_interval = Arc::new(SharedInterFrameInterval::new());
 
         Self {
             frame_buffer,
@@ -92,9 +93,9 @@ impl DeskHopMirrorApp {
             status: "Ready".to_string(),
             ui_fps_counter: FPSCounter::new(),
             camera_fps,
+            inter_frame_interval,
             resolution: (640, 480),
             texture_handle: None,
-            latency_ms: None,
         }
     }
 
@@ -108,6 +109,7 @@ impl DeskHopMirrorApp {
         let buffer = self.frame_buffer.clone();
         let running = self.camera_running.clone();
         let camera_fps = self.camera_fps.clone();
+        let inter_frame_interval = self.inter_frame_interval.clone();
 
         std::thread::spawn(move || {
             let mut cam = match CameraCapture::new(
@@ -132,6 +134,7 @@ impl DeskHopMirrorApp {
                 match cam.next_frame() {
                     Ok(frame) => {
                         camera_fps.tick();
+                        inter_frame_interval.tick();
                         frame_count += 1;
 
                         if frame_count % 30 == 0 {
@@ -173,7 +176,6 @@ impl DeskHopMirrorApp {
 
         self.camera_running.store(false, Ordering::SeqCst);
         self.texture_handle = None;
-        self.latency_ms = None;
         self.status = "Camera stopped".to_string();
         eprintln!("Camera stopped");
     }
@@ -205,12 +207,12 @@ impl eframe::App for DeskHopMirrorApp {
 
                     let now = Instant::now();
                     let latency = now.duration_since(timestamped.capture_time).as_secs_f32() * 1000.0;
-                    self.latency_ms = Some(latency);
 
                     self.ui_fps_counter.tick();
                     ui.label(format!("Resolution: {}x{}", width, height));
                     ui.label(format!("Camera FPS: {}", self.camera_fps.fps()));
                     ui.label(format!("UI FPS: {:.1}", self.ui_fps_counter.fps));
+                    ui.label(format!("Frame interval: {:.1}ms", self.inter_frame_interval.interval_ms() as f32));
                     ui.label(format!("Latency: {:.1}ms", latency));
 
                     match &mut self.texture_handle {
