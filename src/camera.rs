@@ -106,49 +106,129 @@ unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, heig
     use std::arch::x86_64::*;
 
     let pixel_count = width * height;
-    let total_bytes = pixel_count * 3;
+    let total_rgb_bytes = pixel_count * 3;
     let mut src_idx = 0;
     let mut dst_idx = 0;
 
-    while dst_idx + 12 <= total_bytes && src_idx + 16 <= src.len() {
-        let chunk = _mm256_loadu_si256(src.as_ptr().add(src_idx) as *const __m256i);
+    while dst_idx + 24 <= total_rgb_bytes && src_idx + 16 <= src.len() {
+        let chunk = _mm_loadu_si128(src.as_ptr().add(src_idx) as *const __m128i);
         src_idx += 16;
 
-        let y0 = _mm256_extract_epi8(chunk, 0) as i32;
-        let u0 = _mm256_extract_epi8(chunk, 1) as i32;
-        let y1 = _mm256_extract_epi8(chunk, 2) as i32;
-        let v0 = _mm256_extract_epi8(chunk, 3) as i32;
+        let y0 = _mm_and_si128(chunk, _mm_set1_epi8(0xFFu8 as i8));
+        let uv = _mm_and_si128(_mm_srli_epi16(chunk, 8), _mm_set1_epi8(0xFFu8 as i8));
 
-        let c298_0 = (y0 - 16) * 298;
-        let d = u0 - 128;
-        let e = v0 - 128;
+        let y_lo = _mm_unpacklo_epi8(y0, _mm_setzero_si128());
+        let y_hi = _mm_unpackhi_epi8(y0, _mm_setzero_si128());
 
-        let r0 = ((c298_0 + 409 * e + 128) >> 8).clamp(0, 255) as u8;
-        let g0 = ((c298_0 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
-        let b0 = ((c298_0 + 516 * d + 128) >> 8).clamp(0, 255) as u8;
+        let uv_lo = _mm_unpacklo_epi8(uv, _mm_setzero_si128());
+        let uv_hi = _mm_unpackhi_epi8(uv, _mm_setzero_si128());
 
+        let u_vec = _mm_unpacklo_epi16(uv_lo, _mm_setzero_si128());
+        let v_vec = _mm_unpackhi_epi16(uv_lo, _mm_setzero_si128());
+
+        let u_bcast = _mm_shuffle_epi32(u_vec, 0);
+        let v_bcast = _mm_shuffle_epi32(v_vec, 0);
+
+        let d = _mm_sub_epi16(u_bcast, _mm_set1_epi16(128));
+        let e = _mm_sub_epi16(v_bcast, _mm_set1_epi16(128));
+
+        let y0_sub = _mm_sub_epi16(y_lo, _mm_set1_epi16(16));
+        let y1_sub = _mm_sub_epi16(y_hi, _mm_set1_epi16(16));
+
+        let c298_0 = _mm_mullo_epi16(y0_sub, _mm_set1_epi16(298));
+        let c298_1 = _mm_mullo_epi16(y1_sub, _mm_set1_epi16(298));
+
+        let r0 = _mm_add_epi16(_mm_add_epi16(c298_0, _mm_mullo_epi16(e, _mm_set1_epi16(409))), _mm_set1_epi16(128));
+        let r1 = _mm_add_epi16(_mm_add_epi16(c298_1, _mm_mullo_epi16(e, _mm_set1_epi16(409))), _mm_set1_epi16(128));
+
+        let g0 = _mm_add_epi16(_mm_sub_epi16(_mm_sub_epi16(c298_0, _mm_mullo_epi16(d, _mm_set1_epi16(100))), _mm_mullo_epi16(e, _mm_set1_epi16(208))), _mm_set1_epi16(128));
+        let g1 = _mm_add_epi16(_mm_sub_epi16(_mm_sub_epi16(c298_1, _mm_mullo_epi16(d, _mm_set1_epi16(100))), _mm_mullo_epi16(e, _mm_set1_epi16(208))), _mm_set1_epi16(128));
+
+        let b0 = _mm_add_epi16(_mm_mullo_epi16(d, _mm_set1_epi16(516)), _mm_add_epi16(c298_0, _mm_set1_epi16(128)));
+        let b1 = _mm_add_epi16(_mm_mullo_epi16(d, _mm_set1_epi16(516)), _mm_add_epi16(c298_1, _mm_set1_epi16(128)));
+
+        let r_pack = _mm_packus_epi16(r0, r1);
+        let g_pack = _mm_packus_epi16(g0, g1);
+        let b_pack = _mm_packus_epi16(b0, b1);
+
+        let r_bytes = _mm_castsi128_ps(r_pack);
+        let g_bytes = _mm_castsi128_ps(g_pack);
+        let b_bytes = _mm_castsi128_ps(b_pack);
+
+        let r_hi = _mm_castps_si128(r_bytes);
+        let g_hi = _mm_castps_si128(g_bytes);
+        let b_hi = _mm_castps_si128(b_bytes);
+
+        let r0 = _mm_extract_epi8(r_hi, 0) as u8;
+        let g0 = _mm_extract_epi8(g_hi, 0) as u8;
+        let b0 = _mm_extract_epi8(b_hi, 0) as u8;
         dst[dst_idx] = r0;
         dst[dst_idx + 1] = g0;
         dst[dst_idx + 2] = b0;
         dst_idx += 3;
 
-        if dst_idx >= total_bytes {
-            break;
-        }
-
-        let c298_1 = (y1 - 16) * 298;
-
-        let r1 = ((c298_1 + 409 * e + 128) >> 8).clamp(0, 255) as u8;
-        let g1 = ((c298_1 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
-        let b1 = ((c298_1 + 516 * d + 128) >> 8).clamp(0, 255) as u8;
-
+        let r1 = _mm_extract_epi8(r_hi, 1) as u8;
+        let g1 = _mm_extract_epi8(g_hi, 1) as u8;
+        let b1 = _mm_extract_epi8(b_hi, 1) as u8;
         dst[dst_idx] = r1;
         dst[dst_idx + 1] = g1;
         dst[dst_idx + 2] = b1;
         dst_idx += 3;
+
+        let r2 = _mm_extract_epi8(r_hi, 2) as u8;
+        let g2 = _mm_extract_epi8(g_hi, 2) as u8;
+        let b2 = _mm_extract_epi8(b_hi, 2) as u8;
+        dst[dst_idx] = r2;
+        dst[dst_idx + 1] = g2;
+        dst[dst_idx + 2] = b2;
+        dst_idx += 3;
+
+        let r3 = _mm_extract_epi8(r_hi, 3) as u8;
+        let g3 = _mm_extract_epi8(g_hi, 3) as u8;
+        let b3 = _mm_extract_epi8(b_hi, 3) as u8;
+        dst[dst_idx] = r3;
+        dst[dst_idx + 1] = g3;
+        dst[dst_idx + 2] = b3;
+        dst_idx += 3;
+
+        let r_lo = _mm_castps_si128(_mm_movehl_ps(r_bytes, r_bytes));
+        let g_lo = _mm_castps_si128(_mm_movehl_ps(g_bytes, g_bytes));
+        let b_lo = _mm_castps_si128(_mm_movehl_ps(b_bytes, b_bytes));
+
+        let r4 = _mm_extract_epi8(r_lo, 4) as u8;
+        let g4 = _mm_extract_epi8(g_lo, 4) as u8;
+        let b4 = _mm_extract_epi8(b_lo, 4) as u8;
+        dst[dst_idx] = r4;
+        dst[dst_idx + 1] = g4;
+        dst[dst_idx + 2] = b4;
+        dst_idx += 3;
+
+        let r5 = _mm_extract_epi8(r_lo, 5) as u8;
+        let g5 = _mm_extract_epi8(g_lo, 5) as u8;
+        let b5 = _mm_extract_epi8(b_lo, 5) as u8;
+        dst[dst_idx] = r5;
+        dst[dst_idx + 1] = g5;
+        dst[dst_idx + 2] = b5;
+        dst_idx += 3;
+
+        let r6 = _mm_extract_epi8(r_lo, 6) as u8;
+        let g6 = _mm_extract_epi8(g_lo, 6) as u8;
+        let b6 = _mm_extract_epi8(b_lo, 6) as u8;
+        dst[dst_idx] = r6;
+        dst[dst_idx + 1] = g6;
+        dst[dst_idx + 2] = b6;
+        dst_idx += 3;
+
+        let r7 = _mm_extract_epi8(r_lo, 7) as u8;
+        let g7 = _mm_extract_epi8(g_lo, 7) as u8;
+        let b7 = _mm_extract_epi8(b_lo, 7) as u8;
+        dst[dst_idx] = r7;
+        dst[dst_idx + 1] = g7;
+        dst[dst_idx + 2] = b7;
+        dst_idx += 3;
     }
 
-    if dst_idx < total_bytes {
+    if dst_idx < total_rgb_bytes {
         decode_yuyv_to_rgb_scalar(&src[src_idx..], &mut dst[dst_idx..], width, height);
     }
 }
