@@ -4,7 +4,6 @@ use std::sync::Mutex;
 use std::time::Instant;
 use thiserror::Error;
 
-use nokhwa::pixel_format::RgbFormat;
 use nokhwa::utils::{CameraIndex, RequestedFormat};
 use nokhwa::Camera;
 use egui::ColorImage;
@@ -16,6 +15,53 @@ pub enum CameraError {
 
     #[error("Frame capture failed: {0}")]
     FrameError(String),
+}
+
+#[inline]
+fn decode_yuyv_to_rgb(src: &[u8], dst: &mut [u8], width: usize, height: usize) {
+    let pixel_count = width * height;
+    if dst.len() < pixel_count * 3 {
+        return;
+    }
+
+    let mut src_idx = 0;
+    let mut dst_idx = 0;
+
+    while dst_idx < pixel_count * 3 {
+        let y0 = src[src_idx] as i32;
+        let u = src[src_idx + 1] as i32;
+        let y1 = src[src_idx + 2] as i32;
+        let v = src[src_idx + 3] as i32;
+        src_idx += 4;
+
+        let c298 = (y0 - 16) * 298;
+        let d = u - 128;
+        let e = v - 128;
+
+        let r0 = ((c298 + 409 * e + 128) >> 8).clamp(0, 255) as u8;
+        let g0 = ((c298 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
+        let b0 = ((c298 + 516 * d + 128) >> 8).clamp(0, 255) as u8;
+
+        dst[dst_idx] = r0;
+        dst[dst_idx + 1] = g0;
+        dst[dst_idx + 2] = b0;
+        dst_idx += 3;
+
+        if dst_idx >= pixel_count * 3 {
+            break;
+        }
+
+        let c2982 = (y1 - 16) * 298;
+
+        let r1 = ((c2982 + 409 * e + 128) >> 8).clamp(0, 255) as u8;
+        let g1 = ((c2982 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
+        let b1 = ((c2982 + 516 * d + 128) >> 8).clamp(0, 255) as u8;
+
+        dst[dst_idx] = r1;
+        dst[dst_idx + 1] = g1;
+        dst[dst_idx + 2] = b1;
+        dst_idx += 3;
+    }
 }
 
 pub struct CameraCapture {
@@ -39,6 +85,12 @@ impl CameraCapture {
         let format = camera.camera_format();
         let (width, height) = (format.width(), format.height());
 
+        let supported = camera.compatible_fourcc();
+        eprintln!("Camera format: {:?} {}x{}", format.format(), width, height);
+        if let Ok(formats) = &supported {
+            eprintln!("Supported formats: {:?}", formats);
+        }
+
         Ok(Self {
             camera,
             width,
@@ -59,12 +111,24 @@ impl CameraCapture {
         let frame_ms = t0.elapsed().as_secs_f32() * 1000.0;
 
         let t1 = Instant::now();
-        let decoded = buffer.decode_image::<RgbFormat>()
-            .map_err(|e| CameraError::FrameError(e.to_string()))?;
+        let raw = buffer.buffer();
+        let width = self.width as usize;
+        let height = self.height as usize;
+        let expected_len = width * height * 2;
+        if raw.len() < expected_len {
+            return Err(CameraError::FrameError(format!(
+                "buffer too small: {} < {}",
+                raw.len(),
+                expected_len
+            )));
+        }
+
+        let mut rgb = vec![0u8; width * height * 3];
+        decode_yuyv_to_rgb(raw, &mut rgb, width, height);
         let decode_ms = t1.elapsed().as_secs_f32() * 1000.0;
 
         let t2 = Instant::now();
-        let data = decoded.to_vec();
+        let data = rgb;
         let copy_ms = t2.elapsed().as_secs_f32() * 1000.0;
 
         eprintln!("camera timing: frame={:.1}ms decode={:.1}ms copy={:.1}ms total={:.1}ms",
@@ -74,8 +138,8 @@ impl CameraCapture {
 
         Ok(Frame {
             data,
-            width: decoded.width(),
-            height: decoded.height(),
+            width: self.width,
+            height: self.height,
         })
     }
 }
