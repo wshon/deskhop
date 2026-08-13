@@ -37,6 +37,18 @@ impl std::fmt::Display for Decoder {
     }
 }
 
+/// 标量 YUYV → RGB 解码（BT.601 有限范围），作为其它实现的参考基准。
+///
+/// 数据布局：YUYV 为 4:2:2 采样，每 4 字节组成一个宏像素覆盖 2 个像素，
+/// 格式为 `[Y0, U, Y1, V]`：两个 Y 各属于一个像素，U/V 由两个像素共享
+/// （色度取自宏像素内同一位置）。
+///
+/// 转换公式（BT.601 有限范围，整数实现，系数缩放到 /256）：
+///   R = ((Y - 16) * 298 + (V - 128) * 409 + 128) >> 8
+///   G = ((Y - 16) * 298 - (U - 128) * 100 - (V - 128) * 208 + 128) >> 8
+///   B = ((Y - 16) * 298 + (U - 128) * 516 + 128) >> 8
+/// 其中 `(Y-16)*298` 记作 c298，`(U-128)` 记作 d，`(V-128)` 记作 e；
+/// 结果右移 8 位等价于 /256 后截断，最后 clamp 到 [0,255]。
 #[inline]
 pub fn decode_yuyv_to_rgb_scalar(src: &[u8], dst: &mut [u8], width: usize, height: usize) {
     let pixel_count = width * height;
@@ -48,6 +60,9 @@ pub fn decode_yuyv_to_rgb_scalar(src: &[u8], dst: &mut [u8], width: usize, heigh
     let mut dst_idx = 0;
     let total_bytes = pixel_count * 3;
 
+    // 主循环：每 8 字节（2 个宏像素 = 4 个像素）解出 12 字节 RGB。
+    // 4 像素完全展开，且 d/e 依赖像素对共用的 U/V，只算一次即可复用，
+    // 每对只需 2 次 c298 乘法（Y0/Y1）+ 4 次 d/e 乘法。
     while dst_idx + 12 <= total_bytes && src_idx + 8 <= src.len() {
         let y0 = src[src_idx] as i32;
         let u = src[src_idx + 1] as i32;
@@ -89,6 +104,8 @@ pub fn decode_yuyv_to_rgb_scalar(src: &[u8], dst: &mut [u8], width: usize, heigh
         dst_idx += 3;
     }
 
+    // 尾部循环：处理剩余不足 4 个像素（如宽度非 4 倍数）。每 4 字节解 2 像素，
+    // 若只剩 1 像素（奇数宽度）则写出第一个像素后提前退出。
     while dst_idx < total_bytes && src_idx + 4 <= src.len() {
         let y0 = src[src_idx] as i32;
         let u = src[src_idx + 1] as i32;
@@ -133,6 +150,22 @@ pub fn decode_yuyv_to_rgb_simd(src: &[u8], dst: &mut [u8], width: usize, height:
     decode_yuyv_to_rgb_scalar(src, dst, width, height);
 }
 
+/// AVX2 解码：每迭代 16 字节 YUYV（4 个宏像素 = 8 个像素），输出 24 字节 RGB。
+///
+/// 思路（与 scalar 公式逐位一致，只是并行化）：
+/// 1. 一次 `_mm_loadu_si128` 读入 16 字节；
+/// 2. 用 `_mm_shuffle_epi8` 抽出 8 个 Y（字节 0,2,4,6,8,10,12,14）、
+///    4 个 U（1,5,9,13）和 4 个 V（3,7,11,15）。注意 `_mm_set_epi8` 的实参
+///    顺序是 byte15..byte0，因此掩码要反向书写；
+/// 3. `_mm256_cvtepu8_epi32` 把 8 个 Y 零扩展为 8 个 32 位 lane；
+///    U/V 只有 4 个值，先扩展成 4 个 dword，再用
+///    `_mm256_permutevar8x32_epi32`（索引 0,0,1,1,2,2,3,3）广播成
+///    [U0,U0,U2,U2,U4,U4,U6,U6]，使相邻像素共享同一色度；
+/// 4. 全部用 32 位算术（`_mm256_mullo_epi32`/`_mm256_srai_epi32`）——与
+///    scalar 的 i32 一致，避免 (Y-16)*298 等中间量在 16 位下溢出；
+/// 5. `_mm256_max/min_epi32` 裁剪到 [0,255]；
+/// 6. 拆成两个 128 位半区，`_mm_shuffle_epi8` 取每个 dword 的低字节，
+///    经 `store_rgb4` 交错写回 R,G,B。
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, height: usize) {
@@ -143,6 +176,7 @@ unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, heig
     let mut src_idx = 0;
     let mut dst_idx = 0;
 
+    // 抽出 Y/U/V 的字节选择掩码（见函数上方说明）。-128(0x80) 表示该字节置 0。
     let y_shuf = _mm_set_epi8(
         -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
         14i8, 12i8, 10i8, 8i8, 6i8, 4i8, 2i8, 0i8,
@@ -155,10 +189,12 @@ unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, heig
         -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
         -128i8, -128i8, -128i8, -128i8, 15i8, 11i8, 7i8, 3i8,
     );
+    // 取 4 个 dword（字节 0,4,8,12）的低字节，得到连续的 R0..R3。
     let pack_shuf = _mm_set_epi8(
         -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
         -128i8, -128i8, -128i8, -128i8, 12i8, 8i8, 4i8, 0i8,
     );
+    // 把 [U0,U2,U4,U6] 广播成 [U0,U0,U2,U2,U4,U4,U6,U6]。
     let uv_perm = _mm256_setr_epi32(0, 0, 1, 1, 2, 2, 3, 3);
     let c16 = _mm256_set1_epi32(16);
     let c128 = _mm256_set1_epi32(128);
@@ -271,6 +307,9 @@ unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, heig
     }
 }
 
+/// 把 4 个像素的 R/G/B 字节流交错写回 dst。
+/// r4/g4/b4 各为 4 个字节打包的 u32：低字节是第 0 个像素的通道值，依此类推。
+/// 依次取 r4/g4/b4 的 byte0/1/2/3 即可得到 R,G,B,R,G,B,... 的 RGB24 布局。
 #[inline]
 fn store_rgb4(dst: &mut [u8], idx: usize, r4: i32, g4: i32, b4: i32) {
     dst[idx] = (r4 & 0xFF) as u8;
@@ -507,6 +546,12 @@ pub struct TimestampedFrame {
     pub avx2_available: bool,
 }
 
+/// 按运行时选择的解码器把 YUYV 帧解码为 egui::ColorImage。
+/// - Gpu：需要 eframe wgpu RenderState 才能创建 GpuDecoder（复用传入的
+///   缓存实例，避免每帧重建），失败时回退到 scalar；
+/// - Scalar：参考实现（BT.601 整数公式）；
+/// - Simd：AVX2 8 像素/次版本（avx2=false 时回退 scalar）；
+/// - Nokhwa：当前也走 scalar 路径（测试中用于与 nokhwa 库输出比对）。
 pub fn decode_yuyv_to_image(
     yuyv: &[u8],
     width: u32,
@@ -618,6 +663,10 @@ struct VertexOutput {
 @group(0) @binding(2) var y_samp: sampler;
 @group(0) @binding(3) var uv_samp: sampler;
 
+// BT.601 有限范围 YUV→RGB，与 CPU 侧 decode_yuyv_to_rgb_scalar 完全一致的
+// 整数公式：纹理值是归一化 [0,1]，先 *255 还原成 8 位，再代入
+// R = (298(Y-16) + 409(V-128) + 128) / 256，floor 截断等价于 >>8，clamp 到
+// [0,255]（GPU 输出 RGBA8Unorm 时 /255 归一化）。
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let y = textureSample(y_tex, y_samp, input.uv).r * 255.0;
@@ -842,9 +891,14 @@ impl GpuDecoder {
         let pixel_count = (width * height) as usize;
         let y_bytes = pixel_count;
 
+        // Y 平面：YUYV 中 Y 位于偶数索引（0,2,4,...），逐像素抽取。
         for i in 0..y_bytes {
             self.y_data[i] = yuyv[i * 2];
         }
+        // UV 平面：GPU shader 按逐像素的 (U,V) 对采样，因此把每个宏像素的
+        // (U,V) 复制成两份（uv_data 是 width*2 字节/行），奇数宽度时把最后一对
+        // 复制给末尾像素。注意 src 必须按行偏移 `row * width * 2` 取，否则
+        // 后续行会错误复用第一行的色度。
         let pairs = (width as usize / 2).min(yuyv.len() / 4);
         for row in 0..height as usize {
             let row_offset = row * width as usize * 2;
@@ -867,6 +921,9 @@ impl GpuDecoder {
             }
         }
 
+        // wgpu 的 write_texture 要求 bytes_per_row 是 256 的倍数
+        // （COPY_BYTES_PER_ROW_ALIGNMENT），因此把每行数据复制到按 256 对齐的
+        // 行步长 padded 缓冲区中；行间剩余的 padding 补零。
         let y_row_stride = ((width + 255) / 256 * 256) as usize;
         let uv_row_stride = ((width * 2 + 255) / 256 * 256) as usize;
         let uv_w = width as usize;
@@ -995,6 +1052,9 @@ impl GpuDecoder {
         let rgba = self.staging_buffer.slice(..).get_mapped_range().to_vec();
         self.staging_buffer.unmap();
 
+        // staging buffer 的行步长是 256 对齐后的 bytes_per_row，每行只有前
+        // width*4 字节是真实 RGBA，其余是 padding。必须按行偏移（row * row_pitch）
+        // 定位，每行只取 width 个像素，否则会把 padding 垃圾当像素读出来。
         let row_pitch = bytes_per_row as usize;
         let mut pixels = Vec::with_capacity(pixel_count);
         for row in 0..height as usize {
