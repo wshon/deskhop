@@ -1385,4 +1385,33 @@ mod tests {
             simd_time * 1000.0
         );
     }
+
+    /// GPU 解码性能基准：复用缓存后的 GpuDecoder，测量 640x480 每帧耗时。
+    /// GPU 回读含同步等待，计时受驱动/后台影响，仅打印数据不做断言。
+    #[test]
+    fn test_gpu_perf_smoke() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("Failed to get adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
+            .expect("Failed to get device");
+        let mut gpu_decoder = GpuDecoder::new(
+            std::sync::Arc::new(device),
+            std::sync::Arc::new(queue),
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+
+        let width = 640u32;
+        let height = 480u32;
+        let yuyv = make_stripe_yuyv(width as usize, height as usize, 8);
+
+        let iters: u32 = if cfg!(debug_assertions) { 10 } else { 100 };
+        let start = std::time::Instant::now();
+        for _ in 0..iters {
+            let img = gpu_decode_with(&mut gpu_decoder, &yuyv, width, height);
+            std::hint::black_box(&img);
+        }
+        let elapsed = start.elapsed().as_secs_f64() / iters as f64;
+        eprintln!("GPU decode 640x480: {:.3} ms/frame", elapsed * 1000.0);
+    }
 }
