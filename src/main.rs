@@ -115,7 +115,7 @@ impl DeskHopMirrorApp {
             let mut cam = match CameraCapture::new(
                 CameraIndex::default(),
                 RequestedFormat::new::<RgbFormat>(
-                    nokhwa::utils::RequestedFormatType::AbsoluteHighestResolution,
+                    nokhwa::utils::RequestedFormatType::HighestFrameRate(30),
                 ),
             ) {
                 Ok(cam) => cam,
