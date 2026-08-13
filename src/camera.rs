@@ -143,93 +143,99 @@ unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, heig
     let mut src_idx = 0;
     let mut dst_idx = 0;
 
-    while dst_idx + 12 <= total_rgb_bytes && src_idx + 8 <= src.len() {
-        let chunk = _mm_loadl_epi64(src.as_ptr().add(src_idx) as *const __m128i);
-        src_idx += 8;
+    let y_shuf = _mm_set_epi8(
+        -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
+        14i8, 12i8, 10i8, 8i8, 6i8, 4i8, 2i8, 0i8,
+    );
+    let u_shuf = _mm_set_epi8(
+        -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
+        -128i8, -128i8, -128i8, -128i8, 13i8, 9i8, 5i8, 1i8,
+    );
+    let v_shuf = _mm_set_epi8(
+        -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
+        -128i8, -128i8, -128i8, -128i8, 15i8, 11i8, 7i8, 3i8,
+    );
+    let pack_shuf = _mm_set_epi8(
+        -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
+        -128i8, -128i8, -128i8, -128i8, 12i8, 8i8, 4i8, 0i8,
+    );
+    let uv_perm = _mm256_setr_epi32(0, 0, 1, 1, 2, 2, 3, 3);
+    let c16 = _mm256_set1_epi32(16);
+    let c128 = _mm256_set1_epi32(128);
+    let c298 = _mm256_set1_epi32(298);
+    let c409 = _mm256_set1_epi32(409);
+    let c100 = _mm256_set1_epi32(100);
+    let c208 = _mm256_set1_epi32(208);
+    let c516 = _mm256_set1_epi32(516);
+    let czero = _mm256_setzero_si256();
+    let c255 = _mm256_set1_epi32(255);
 
-        let y_shuf = _mm_set_epi8(
-            -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
-            -128i8, -128i8, -128i8, -128i8, 6i8, 4i8, 2i8, 0i8,
-        );
-        let u_shuf = _mm_set_epi8(
-            -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
-            -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, 5i8, 1i8,
-        );
-        let v_shuf = _mm_set_epi8(
-            -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
-            -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, 7i8, 3i8,
-        );
+    while dst_idx + 24 <= total_rgb_bytes && src_idx + 16 <= src.len() {
+        let chunk = _mm_loadu_si128(src.as_ptr().add(src_idx) as *const __m128i);
+        src_idx += 16;
 
         let y_shufed = _mm_shuffle_epi8(chunk, y_shuf);
         let u_shufed = _mm_shuffle_epi8(chunk, u_shuf);
         let v_shufed = _mm_shuffle_epi8(chunk, v_shuf);
 
-        let y32 = _mm_cvtepu8_epi32(y_shufed);
-        let u32 = _mm_cvtepu8_epi32(u_shufed);
-        let v32 = _mm_cvtepu8_epi32(v_shufed);
+        let y32 = _mm256_cvtepu8_epi32(y_shufed);
+        let u32 = _mm256_permutevar8x32_epi32(_mm256_cvtepu8_epi32(u_shufed), uv_perm);
+        let v32 = _mm256_permutevar8x32_epi32(_mm256_cvtepu8_epi32(v_shufed), uv_perm);
 
-        let u32 = _mm_shuffle_epi32(u32, 0x50);
-        let v32 = _mm_shuffle_epi32(v32, 0x50);
+        let y_sub = _mm256_sub_epi32(y32, c16);
+        let d = _mm256_sub_epi32(u32, c128);
+        let e = _mm256_sub_epi32(v32, c128);
 
-        let y_sub = _mm_sub_epi32(y32, _mm_set1_epi32(16));
-        let d = _mm_sub_epi32(u32, _mm_set1_epi32(128));
-        let e = _mm_sub_epi32(v32, _mm_set1_epi32(128));
+        let c298_v = _mm256_mullo_epi32(y_sub, c298);
 
-        let c298 = _mm_mullo_epi32(y_sub, _mm_set1_epi32(298));
-
-        let r = _mm_srai_epi32(
-            _mm_add_epi32(
-                _mm_add_epi32(c298, _mm_mullo_epi32(e, _mm_set1_epi32(409))),
-                _mm_set1_epi32(128),
-            ),
+        let r = _mm256_srai_epi32(
+            _mm256_add_epi32(_mm256_add_epi32(c298_v, _mm256_mullo_epi32(e, c409)), c128),
             8,
         );
-        let g = _mm_srai_epi32(
-            _mm_add_epi32(
-                _mm_sub_epi32(
-                    _mm_sub_epi32(c298, _mm_mullo_epi32(d, _mm_set1_epi32(100))),
-                    _mm_mullo_epi32(e, _mm_set1_epi32(208)),
+        let g = _mm256_srai_epi32(
+            _mm256_add_epi32(
+                _mm256_sub_epi32(
+                    _mm256_sub_epi32(c298_v, _mm256_mullo_epi32(d, c100)),
+                    _mm256_mullo_epi32(e, c208),
                 ),
-                _mm_set1_epi32(128),
+                c128,
             ),
             8,
         );
-        let b = _mm_srai_epi32(
-            _mm_add_epi32(
-                _mm_mullo_epi32(d, _mm_set1_epi32(516)),
-                _mm_add_epi32(c298, _mm_set1_epi32(128)),
+        let b = _mm256_srai_epi32(
+            _mm256_add_epi32(
+                _mm256_mullo_epi32(d, c516),
+                _mm256_add_epi32(c298_v, c128),
             ),
             8,
         );
 
-        let zero = _mm_setzero_si128();
-        let c255 = _mm_set1_epi32(255);
-        let r_c = _mm_min_epi32(_mm_max_epi32(r, zero), c255);
-        let g_c = _mm_min_epi32(_mm_max_epi32(g, zero), c255);
-        let b_c = _mm_min_epi32(_mm_max_epi32(b, zero), c255);
+        let r_c = _mm256_min_epi32(_mm256_max_epi32(r, czero), c255);
+        let g_c = _mm256_min_epi32(_mm256_max_epi32(g, czero), c255);
+        let b_c = _mm256_min_epi32(_mm256_max_epi32(b, czero), c255);
 
-        let pack_shuf = _mm_set_epi8(
-            -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
-            -128i8, -128i8, -128i8, -128i8, 12i8, 8i8, 4i8, 0i8,
+        let r_lo = _mm_shuffle_epi8(_mm256_castsi256_si128(r_c), pack_shuf);
+        let g_lo = _mm_shuffle_epi8(_mm256_castsi256_si128(g_c), pack_shuf);
+        let b_lo = _mm_shuffle_epi8(_mm256_castsi256_si128(b_c), pack_shuf);
+        let r_hi = _mm_shuffle_epi8(_mm256_extracti128_si256(r_c, 1), pack_shuf);
+        let g_hi = _mm_shuffle_epi8(_mm256_extracti128_si256(g_c, 1), pack_shuf);
+        let b_hi = _mm_shuffle_epi8(_mm256_extracti128_si256(b_c, 1), pack_shuf);
+
+        store_rgb4(
+            dst,
+            dst_idx,
+            _mm_cvtsi128_si32(r_lo),
+            _mm_cvtsi128_si32(g_lo),
+            _mm_cvtsi128_si32(b_lo),
         );
-
-        let r4 = _mm_cvtsi128_si32(_mm_shuffle_epi8(r_c, pack_shuf));
-        let g4 = _mm_cvtsi128_si32(_mm_shuffle_epi8(g_c, pack_shuf));
-        let b4 = _mm_cvtsi128_si32(_mm_shuffle_epi8(b_c, pack_shuf));
-
-        dst[dst_idx] = (r4 & 0xFF) as u8;
-        dst[dst_idx + 1] = (g4 & 0xFF) as u8;
-        dst[dst_idx + 2] = (b4 & 0xFF) as u8;
-        dst[dst_idx + 3] = ((r4 >> 8) & 0xFF) as u8;
-        dst[dst_idx + 4] = ((g4 >> 8) & 0xFF) as u8;
-        dst[dst_idx + 5] = ((b4 >> 8) & 0xFF) as u8;
-        dst[dst_idx + 6] = ((r4 >> 16) & 0xFF) as u8;
-        dst[dst_idx + 7] = ((g4 >> 16) & 0xFF) as u8;
-        dst[dst_idx + 8] = ((b4 >> 16) & 0xFF) as u8;
-        dst[dst_idx + 9] = ((r4 >> 24) & 0xFF) as u8;
-        dst[dst_idx + 10] = ((g4 >> 24) & 0xFF) as u8;
-        dst[dst_idx + 11] = ((b4 >> 24) & 0xFF) as u8;
-        dst_idx += 12;
+        store_rgb4(
+            dst,
+            dst_idx + 12,
+            _mm_cvtsi128_si32(r_hi),
+            _mm_cvtsi128_si32(g_hi),
+            _mm_cvtsi128_si32(b_hi),
+        );
+        dst_idx += 24;
     }
 
     while dst_idx < total_rgb_bytes && src_idx + 4 <= src.len() {
@@ -263,6 +269,22 @@ unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, heig
     if dst_idx < total_rgb_bytes {
         panic!("YUYV decode incomplete: expected {} bytes, got {}", total_rgb_bytes, dst_idx);
     }
+}
+
+#[inline]
+fn store_rgb4(dst: &mut [u8], idx: usize, r4: i32, g4: i32, b4: i32) {
+    dst[idx] = (r4 & 0xFF) as u8;
+    dst[idx + 1] = (g4 & 0xFF) as u8;
+    dst[idx + 2] = (b4 & 0xFF) as u8;
+    dst[idx + 3] = ((r4 >> 8) & 0xFF) as u8;
+    dst[idx + 4] = ((g4 >> 8) & 0xFF) as u8;
+    dst[idx + 5] = ((b4 >> 8) & 0xFF) as u8;
+    dst[idx + 6] = ((r4 >> 16) & 0xFF) as u8;
+    dst[idx + 7] = ((g4 >> 16) & 0xFF) as u8;
+    dst[idx + 8] = ((b4 >> 16) & 0xFF) as u8;
+    dst[idx + 9] = ((r4 >> 24) & 0xFF) as u8;
+    dst[idx + 10] = ((g4 >> 24) & 0xFF) as u8;
+    dst[idx + 11] = ((b4 >> 24) & 0xFF) as u8;
 }
 
 pub struct CameraCapture {
@@ -540,10 +562,18 @@ pub struct GpuDecoder {
     bind_group_layout: wgpu::BindGroupLayout,
     y_texture: wgpu::Texture,
     uv_texture: wgpu::Texture,
+    output_texture: wgpu::Texture,
+    staging_buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
     sampler: wgpu::Sampler,
     width: u32,
     height: u32,
     output_format: wgpu::TextureFormat,
+    bytes_per_row: u64,
+    y_data: Vec<u8>,
+    uv_data: Vec<u8>,
+    y_padded: Vec<u8>,
+    uv_padded: Vec<u8>,
 }
 
 const VS_SOURCE: &str = r#"
@@ -732,6 +762,51 @@ impl GpuDecoder {
             view_formats: &[],
         });
 
+        let output_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("YUV output texture"),
+            size: wgpu::Extent3d::default(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: output_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("YUV bind group"),
+            layout: &bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &y_texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(
+                        &uv_texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+
+        let staging_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("YUV readback staging buffer"),
+            size: 0,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         Self {
             device,
             queue,
@@ -739,10 +814,18 @@ impl GpuDecoder {
             bind_group_layout,
             y_texture,
             uv_texture,
+            output_texture,
+            staging_buffer,
+            bind_group,
             sampler,
             width: 0,
             height: 0,
             output_format,
+            bytes_per_row: 0,
+            y_data: Vec::new(),
+            uv_data: Vec::new(),
+            y_padded: Vec::new(),
+            uv_padded: Vec::new(),
         }
     }
 
@@ -758,13 +841,10 @@ impl GpuDecoder {
 
         let pixel_count = (width * height) as usize;
         let y_bytes = pixel_count;
-        let uv_bytes = width as usize * height as usize * 2;
 
-        let mut y_data = vec![0u8; y_bytes];
         for i in 0..y_bytes {
-            y_data[i] = yuyv[i * 2];
+            self.y_data[i] = yuyv[i * 2];
         }
-        let mut uv_data = vec![0u8; uv_bytes];
         let pairs = (width as usize / 2).min(yuyv.len() / 4);
         for row in 0..height as usize {
             let row_offset = row * width as usize * 2;
@@ -773,37 +853,37 @@ impl GpuDecoder {
                 let u = yuyv[src_base + 1];
                 let v = yuyv[src_base + 3];
                 let dst_base = row * width as usize * 2 + i * 4;
-                uv_data[dst_base] = u;
-                uv_data[dst_base + 1] = v;
-                uv_data[dst_base + 2] = u;
-                uv_data[dst_base + 3] = v;
+                self.uv_data[dst_base] = u;
+                self.uv_data[dst_base + 1] = v;
+                self.uv_data[dst_base + 2] = u;
+                self.uv_data[dst_base + 3] = v;
             }
             if width % 2 == 1 && pairs > 0 {
                 let base = row * width as usize * 2;
-                let last_u = uv_data[base + (pairs - 1) * 4 + 2];
-                let last_v = uv_data[base + (pairs - 1) * 4 + 3];
-                uv_data[base + width as usize * 2 - 2] = last_u;
-                uv_data[base + width as usize * 2 - 1] = last_v;
+                let last_u = self.uv_data[base + (pairs - 1) * 4 + 2];
+                let last_v = self.uv_data[base + (pairs - 1) * 4 + 3];
+                self.uv_data[base + width as usize * 2 - 2] = last_u;
+                self.uv_data[base + width as usize * 2 - 1] = last_v;
             }
         }
 
         let y_row_stride = ((width + 255) / 256 * 256) as usize;
         let uv_row_stride = ((width * 2 + 255) / 256 * 256) as usize;
         let uv_w = width as usize;
-        let mut y_padded = vec![0u8; y_row_stride * height as usize];
-        let mut uv_padded = vec![0u8; uv_row_stride * height as usize];
         for row in 0..height as usize {
             let y_src_start = row * width as usize;
             let y_dst_start = row * y_row_stride;
-            let y_row_len = (width as usize).min(y_data.len() - y_src_start);
-            if y_row_len > 0 {
-                y_padded[y_dst_start..y_dst_start + y_row_len].copy_from_slice(&y_data[y_src_start..y_src_start + y_row_len]);
+            let y_row_len = width as usize;
+            if y_src_start + y_row_len <= self.y_data.len() {
+                self.y_padded[y_dst_start..y_dst_start + y_row_len]
+                    .copy_from_slice(&self.y_data[y_src_start..y_src_start + y_row_len]);
             }
             let uv_src_start = row * uv_w * 2;
             let uv_dst_start = row * uv_row_stride;
             let uv_row_len = uv_w * 2;
-            if uv_src_start + uv_row_len <= uv_data.len() {
-                uv_padded[uv_dst_start..uv_dst_start + uv_row_len].copy_from_slice(&uv_data[uv_src_start..uv_src_start + uv_row_len]);
+            if uv_src_start + uv_row_len <= self.uv_data.len() {
+                self.uv_padded[uv_dst_start..uv_dst_start + uv_row_len]
+                    .copy_from_slice(&self.uv_data[uv_src_start..uv_src_start + uv_row_len]);
             }
         }
 
@@ -814,7 +894,7 @@ impl GpuDecoder {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &y_padded,
+            &self.y_padded,
             wgpu::ImageDataLayout {
                 offset: 0,
                 bytes_per_row: Some(y_row_stride as u32),
@@ -834,7 +914,7 @@ impl GpuDecoder {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &uv_padded,
+            &self.uv_padded,
             wgpu::ImageDataLayout {
                 offset: 0,
                 bytes_per_row: Some(uv_row_stride as u32),
@@ -847,57 +927,8 @@ impl GpuDecoder {
             },
         );
 
-        let output_texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("YUV output texture"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.output_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let output_view = output_texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-        let bytes_per_row = ((width * 4 + 255) / 256 * 256) as u64;
-        let buffer_size = bytes_per_row * height as u64;
-        let staging_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("YUV readback staging buffer"),
-            size: buffer_size,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("YUV bind group"),
-            layout: &self.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(
-                        &self.y_texture.create_view(&wgpu::TextureViewDescriptor::default()),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(
-                        &self.uv_texture.create_view(&wgpu::TextureViewDescriptor::default()),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
+        let output_view = self.output_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bytes_per_row = self.bytes_per_row;
 
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("YUV decode encoder"),
@@ -919,19 +950,19 @@ impl GpuDecoder {
                 occlusion_query_set: None,
             });
             render_pass.set_pipeline(&self.pipeline);
-            render_pass.set_bind_group(0, &bind_group, &[]);
+            render_pass.set_bind_group(0, &self.bind_group, &[]);
             render_pass.draw(0..6, 0..1);
         }
 
         encoder.copy_texture_to_buffer(
             wgpu::ImageCopyTexture {
-                texture: &output_texture,
+                texture: &self.output_texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::ImageCopyBuffer {
-                buffer: &staging_buffer,
+                buffer: &self.staging_buffer,
                 layout: wgpu::ImageDataLayout {
                     offset: 0,
                     bytes_per_row: Some(bytes_per_row as u32),
@@ -949,7 +980,7 @@ impl GpuDecoder {
 
         let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let ready_clone = ready.clone();
-        staging_buffer.slice(..).map_async(wgpu::MapMode::Read, move |_| {
+        self.staging_buffer.slice(..).map_async(wgpu::MapMode::Read, move |_| {
             ready_clone.store(true, Ordering::Relaxed);
         });
 
@@ -961,8 +992,8 @@ impl GpuDecoder {
             std::thread::yield_now();
         }
 
-        let rgba = staging_buffer.slice(..).get_mapped_range().to_vec();
-        staging_buffer.unmap();
+        let rgba = self.staging_buffer.slice(..).get_mapped_range().to_vec();
+        self.staging_buffer.unmap();
 
         let row_pitch = bytes_per_row as usize;
         let mut pixels = Vec::with_capacity(pixel_count);
@@ -1011,6 +1042,67 @@ impl GpuDecoder {
             format: wgpu::TextureFormat::Rg8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+        });
+
+        self.output_texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("YUV output texture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.output_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+
+        let y_row_stride = ((width + 255) / 256 * 256) as usize;
+        let uv_row_stride = ((width * 2 + 255) / 256 * 256) as usize;
+        self.bytes_per_row = ((width * 4 + 255) / 256 * 256) as u64;
+        let y_len = width as usize * height as usize;
+        let uv_len = width as usize * height as usize * 2;
+        let y_padded_len = y_row_stride * height as usize;
+        let uv_padded_len = uv_row_stride * height as usize;
+        self.y_data.resize(y_len, 0);
+        self.uv_data.resize(uv_len, 0);
+        self.y_padded.resize(y_padded_len, 0);
+        self.uv_padded.resize(uv_padded_len, 0);
+
+        self.staging_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("YUV readback staging buffer"),
+            size: self.bytes_per_row * height as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        self.bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("YUV bind group"),
+            layout: &self.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &self.y_texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(
+                        &self.uv_texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
         });
 
         Ok(())
@@ -1248,5 +1340,49 @@ mod tests {
                 width, height, stripe_width
             );
         }
+    }
+
+    /// 性能基准：比较 Scalar 与 SIMD（AVX2）在 1280x720 条纹图上的耗时。
+    /// debug 构建仅验证正确性并打印耗时（256 位寄存器压力在未优化构建下
+    /// 会导致栈溢出，不代表真实性能）；release 构建才断言 SIMD 更快。
+    #[test]
+    fn test_decode_perf_smoke() {
+        let width = 1280usize;
+        let height = 720usize;
+        let yuyv = make_stripe_yuyv(width, height, 8);
+        let mut scalar_out = vec![0u8; width * height * 3];
+        let mut simd_out = vec![0u8; width * height * 3];
+
+        decode_yuyv_to_rgb_scalar(&yuyv, &mut scalar_out, width, height);
+        decode_yuyv_to_rgb_simd(&yuyv, &mut simd_out, width, height, true);
+        assert_eq!(scalar_out, simd_out, "1280x720 SIMD mismatch");
+
+        let iters: u32 = if cfg!(debug_assertions) { 10 } else { 50 };
+
+        let start = std::time::Instant::now();
+        for _ in 0..iters {
+            decode_yuyv_to_rgb_scalar(&yuyv, &mut scalar_out, width, height);
+        }
+        let scalar_time = start.elapsed().as_secs_f64() / iters as f64;
+
+        let start = std::time::Instant::now();
+        for _ in 0..iters {
+            decode_yuyv_to_rgb_simd(&yuyv, &mut simd_out, width, height, true);
+        }
+        let simd_time = start.elapsed().as_secs_f64() / iters as f64;
+
+        eprintln!(
+            "1280x720 scalar: {:.3} ms, simd: {:.3} ms, speedup: {:.2}x",
+            scalar_time * 1000.0,
+            simd_time * 1000.0,
+            scalar_time / simd_time
+        );
+        #[cfg(not(debug_assertions))]
+        assert!(
+            simd_time < scalar_time,
+            "SIMD should be faster than scalar: scalar={:.3}ms simd={:.3}ms",
+            scalar_time * 1000.0,
+            simd_time * 1000.0
+        );
     }
 }
