@@ -44,8 +44,50 @@ fn decode_yuyv_to_rgb_scalar(src: &[u8], dst: &mut [u8], width: usize, height: u
 
     let mut src_idx = 0;
     let mut dst_idx = 0;
+    let total_bytes = pixel_count * 3;
 
-    while dst_idx < pixel_count * 3 {
+    while dst_idx + 12 <= total_bytes && src_idx + 8 <= src.len() {
+        let y0 = src[src_idx] as i32;
+        let u = src[src_idx + 1] as i32;
+        let y1 = src[src_idx + 2] as i32;
+        let v = src[src_idx + 3] as i32;
+        let y2 = src[src_idx + 4] as i32;
+        let u2 = src[src_idx + 5] as i32;
+        let y3 = src[src_idx + 6] as i32;
+        let v2 = src[src_idx + 7] as i32;
+        src_idx += 8;
+
+        let c298_0 = (y0 - 16) * 298;
+        let d0 = u - 128;
+        let e0 = v - 128;
+        let c298_1 = (y1 - 16) * 298;
+        let c298_2 = (y2 - 16) * 298;
+        let d2 = u2 - 128;
+        let e2 = v2 - 128;
+        let c298_3 = (y3 - 16) * 298;
+
+        dst[dst_idx] = ((c298_0 + 409 * e0 + 128) >> 8).clamp(0, 255) as u8;
+        dst[dst_idx + 1] = ((c298_0 - 100 * d0 - 208 * e0 + 128) >> 8).clamp(0, 255) as u8;
+        dst[dst_idx + 2] = ((c298_0 + 516 * d0 + 128) >> 8).clamp(0, 255) as u8;
+        dst_idx += 3;
+
+        dst[dst_idx] = ((c298_1 + 409 * e0 + 128) >> 8).clamp(0, 255) as u8;
+        dst[dst_idx + 1] = ((c298_1 - 100 * d0 - 208 * e0 + 128) >> 8).clamp(0, 255) as u8;
+        dst[dst_idx + 2] = ((c298_1 + 516 * d0 + 128) >> 8).clamp(0, 255) as u8;
+        dst_idx += 3;
+
+        dst[dst_idx] = ((c298_2 + 409 * e2 + 128) >> 8).clamp(0, 255) as u8;
+        dst[dst_idx + 1] = ((c298_2 - 100 * d2 - 208 * e2 + 128) >> 8).clamp(0, 255) as u8;
+        dst[dst_idx + 2] = ((c298_2 + 516 * d2 + 128) >> 8).clamp(0, 255) as u8;
+        dst_idx += 3;
+
+        dst[dst_idx] = ((c298_3 + 409 * e2 + 128) >> 8).clamp(0, 255) as u8;
+        dst[dst_idx + 1] = ((c298_3 - 100 * d2 - 208 * e2 + 128) >> 8).clamp(0, 255) as u8;
+        dst[dst_idx + 2] = ((c298_3 + 516 * d2 + 128) >> 8).clamp(0, 255) as u8;
+        dst_idx += 3;
+    }
+
+    while dst_idx < total_bytes && src_idx + 4 <= src.len() {
         let y0 = src[src_idx] as i32;
         let u = src[src_idx + 1] as i32;
         let y1 = src[src_idx + 2] as i32;
@@ -56,28 +98,20 @@ fn decode_yuyv_to_rgb_scalar(src: &[u8], dst: &mut [u8], width: usize, height: u
         let d = u - 128;
         let e = v - 128;
 
-        let r0 = ((c298 + 409 * e + 128) >> 8).clamp(0, 255) as u8;
-        let g0 = ((c298 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
-        let b0 = ((c298 + 516 * d + 128) >> 8).clamp(0, 255) as u8;
-
-        dst[dst_idx] = r0;
-        dst[dst_idx + 1] = g0;
-        dst[dst_idx + 2] = b0;
+        dst[dst_idx] = ((c298 + 409 * e + 128) >> 8).clamp(0, 255) as u8;
+        dst[dst_idx + 1] = ((c298 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
+        dst[dst_idx + 2] = ((c298 + 516 * d + 128) >> 8).clamp(0, 255) as u8;
         dst_idx += 3;
 
-        if dst_idx >= pixel_count * 3 {
+        if dst_idx >= total_bytes {
             break;
         }
 
         let c2982 = (y1 - 16) * 298;
 
-        let r1 = ((c2982 + 409 * e + 128) >> 8).clamp(0, 255) as u8;
-        let g1 = ((c2982 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
-        let b1 = ((c2982 + 516 * d + 128) >> 8).clamp(0, 255) as u8;
-
-        dst[dst_idx] = r1;
-        dst[dst_idx + 1] = g1;
-        dst[dst_idx + 2] = b1;
+        dst[dst_idx] = ((c2982 + 409 * e + 128) >> 8).clamp(0, 255) as u8;
+        dst[dst_idx + 1] = ((c2982 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
+        dst[dst_idx + 2] = ((c2982 + 516 * d + 128) >> 8).clamp(0, 255) as u8;
         dst_idx += 3;
     }
 }
