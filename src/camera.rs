@@ -4,10 +4,10 @@ use std::sync::Mutex;
 use std::time::Instant;
 use thiserror::Error;
 
-use nokhwa::pixel_format::RgbFormat;
 use nokhwa::utils::{CameraIndex, RequestedFormat};
 use nokhwa::Camera;
 use wgpu::*;
+use eframe::egui_wgpu::RenderState;
 
 #[derive(Debug, Error)]
 pub enum CameraError {
@@ -286,8 +286,8 @@ impl CameraCapture {
         (self.width, self.height)
     }
 
-    pub fn decoder(&self) -> Decoder {
-        self.decoder
+    pub fn avx2_available(&self) -> bool {
+        self.avx2_available
     }
 
     pub fn next_frame(&mut self) -> Result<Frame, CameraError> {
@@ -313,37 +313,14 @@ impl CameraCapture {
             )));
         }
 
-        let mut rgb = vec![0u8; width * height * 3];
-        let mut raw_yuyv = None;
-
-        let decode_t0 = Instant::now();
-        match self.decoder {
-            Decoder::Nokhwa => {
-                let decoded = buffer
-                    .decode_image::<RgbFormat>()
-                    .map_err(|e| CameraError::FrameError(e.to_string()))?;
-                rgb = decoded.to_vec();
-            }
-            Decoder::Scalar => {
-                decode_yuyv_to_rgb_scalar(raw, &mut rgb, width, height);
-            }
-            Decoder::Simd => {
-                decode_yuyv_to_rgb_simd(raw, &mut rgb, width, height, self.avx2_available);
-            }
-            Decoder::Gpu => {
-                raw_yuyv = Some(raw.to_vec());
-                rgb.clear();
-            }
-        }
-        let decode_ms = decode_t0.elapsed().as_secs_f32() * 1000.0;
-
         let t2 = Instant::now();
-        let data = rgb;
+        let data = vec![0u8; 0];
+        let raw_yuyv = Some(raw[..expected_len.min(raw.len())].to_vec());
         let copy_ms = t2.elapsed().as_secs_f32() * 1000.0;
 
-        eprintln!("camera timing: decoder={} frame={:.1}ms decode={:.1}ms copy={:.1}ms total={:.1}ms",
-            self.decoder, frame_ms, decode_ms, copy_ms,
-            frame_ms + decode_ms + copy_ms
+        eprintln!("camera timing: decoder={} frame={:.1}ms copy={:.1}ms total={:.1}ms",
+            self.decoder, frame_ms, copy_ms,
+            frame_ms + copy_ms
         );
 
         Ok(Frame {
@@ -479,11 +456,59 @@ impl SharedSwapBuffer {
 }
 
 pub struct TimestampedFrame {
-    pub frame: Arc<egui::ColorImage>,
-    pub raw_yuyv: Option<Vec<u8>>,
+    pub frame: Arc<Frame>,
     pub width: u32,
     pub height: u32,
     pub capture_time: Instant,
+    pub avx2_available: bool,
+}
+
+pub fn decode_yuyv_to_image(
+    yuyv: &[u8],
+    width: u32,
+    height: u32,
+    decoder: Decoder,
+    gpu_decoder: &mut Option<GpuDecoder>,
+    render_state: Option<&RenderState>,
+    avx2: bool,
+) -> egui::ColorImage {
+    match decoder {
+        Decoder::Gpu => {
+            if let Some(rs) = render_state {
+                if gpu_decoder.is_none() {
+                    *gpu_decoder = Some(GpuDecoder::new(
+                        rs.device.clone(),
+                        rs.queue.clone(),
+                        rs.target_format,
+                    ));
+                }
+                if let Some(dec) = gpu_decoder.as_mut() {
+                    if let Ok(img) = dec.decode(yuyv, width, height) {
+                        return img;
+                    }
+                    eprintln!("GPU decode failed, falling back to scalar");
+                }
+            }
+            let mut rgb = vec![0u8; width as usize * height as usize * 3];
+            decode_yuyv_to_rgb_scalar(yuyv, &mut rgb, width as usize, height as usize);
+            egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
+        }
+        Decoder::Scalar => {
+            let mut rgb = vec![0u8; width as usize * height as usize * 3];
+            decode_yuyv_to_rgb_scalar(yuyv, &mut rgb, width as usize, height as usize);
+            egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
+        }
+        Decoder::Simd => {
+            let mut rgb = vec![0u8; width as usize * height as usize * 3];
+            decode_yuyv_to_rgb_simd(yuyv, &mut rgb, width as usize, height as usize, avx2);
+            egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
+        }
+        Decoder::Nokhwa => {
+            let mut rgb = vec![0u8; width as usize * height as usize * 3];
+            decode_yuyv_to_rgb_scalar(yuyv, &mut rgb, width as usize, height as usize);
+            egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
+        }
+    }
 }
 
 pub struct GpuDecoder {

@@ -10,8 +10,8 @@ use nokhwa::utils::{CameraIndex, RequestedFormat};
 
 mod camera;
 use camera::{
-    decode_yuyv_to_rgb_scalar, decode_yuyv_to_rgb_simd, CameraCapture, Decoder, GpuDecoder,
-    SharedInterFrameInterval, SharedSwapBuffer, TimestampedFrame,
+    decode_yuyv_to_image, CameraCapture, Decoder, GpuDecoder, SharedInterFrameInterval,
+    SharedSwapBuffer, TimestampedFrame,
 };
 
 struct DeskHopMirrorApp {
@@ -150,33 +150,14 @@ impl DeskHopMirrorApp {
                             eprintln!("Camera captured frame #{}: {}x{}", frame_count, frame.width(), frame.height());
                         }
 
-                        let color_image = if let Some(yuyv) = frame.raw_yuyv() {
-                            if matches!(decoder, Decoder::Gpu) {
-                                Arc::new(egui::ColorImage::from_rgb(
-                                    [frame.width() as usize, frame.height() as usize],
-                                    &vec![128u8; frame.width() as usize * frame.height() as usize * 3],
-                                ))
-                            } else {
-                                let mut rgb = vec![0u8; frame.width() as usize * frame.height() as usize * 3];
-                                decode_yuyv_to_rgb_scalar(yuyv, &mut rgb, frame.width() as usize, frame.height() as usize);
-                                Arc::new(egui::ColorImage::from_rgb(
-                                    [frame.width() as usize, frame.height() as usize],
-                                    &rgb,
-                                ))
-                            }
-                        } else {
-                            Arc::new(egui::ColorImage::from_rgb(
-                                [frame.width() as usize, frame.height() as usize],
-                                &frame.to_vec(),
-                            ))
-                        };
-
+                        let width = frame.width();
+                        let height = frame.height();
                         let timestamped = TimestampedFrame {
-                            frame: color_image,
-                            raw_yuyv: frame.raw_yuyv.clone(),
-                            width: frame.width(),
-                            height: frame.height(),
+                            frame: Arc::new(frame),
+                            width,
+                            height,
                             capture_time: Instant::now(),
+                            avx2_available: cam.avx2_available(),
                         };
 
                         buffer.write(Arc::new(timestamped));
@@ -253,7 +234,6 @@ impl eframe::App for DeskHopMirrorApp {
             let running = self.camera_running.load(Ordering::SeqCst);
             if running {
                 if let Some(timestamped) = self.frame_buffer.read() {
-                    let frame = &timestamped.frame;
                     let width = timestamped.width;
                     let height = timestamped.height;
                     self.resolution = (width, height);
@@ -268,40 +248,20 @@ impl eframe::App for DeskHopMirrorApp {
                     ui.label(format!("Frame interval: {:.1}ms", self.inter_frame_interval.interval_ms() as f32));
                     ui.label(format!("Latency: {:.1}ms", latency));
 
-                    let color_image = if let Some(yuyv) = timestamped.raw_yuyv.as_ref() {
-                        if self.decoder == Decoder::Gpu {
-                            if let Ok(mut guard) = self.gpu_decoder.lock() {
-                                if let Some(decoder) = guard.as_mut() {
-                                    match decoder.decode(yuyv, width, height) {
-                                        Ok(img) => img,
-                                        Err(e) => {
-                                            eprintln!("GPU decode error: {e}");
-                                            let mut rgb = vec![0u8; width as usize * height as usize * 3];
-                                            decode_yuyv_to_rgb_scalar(yuyv, &mut rgb, width as usize, height as usize);
-                                            egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
-                                        }
-                                    }
-                                } else {
-                                    let mut rgb = vec![0u8; width as usize * height as usize * 3];
-                                    decode_yuyv_to_rgb_scalar(yuyv, &mut rgb, width as usize, height as usize);
-                                    egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
-                                }
-                            } else {
-                                let mut rgb = vec![0u8; width as usize * height as usize * 3];
-                                decode_yuyv_to_rgb_scalar(yuyv, &mut rgb, width as usize, height as usize);
-                                egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
-                            }
-                        } else {
-                            let mut rgb = vec![0u8; width as usize * height as usize * 3];
-                            match self.decoder {
-                                Decoder::Scalar => decode_yuyv_to_rgb_scalar(yuyv, &mut rgb, width as usize, height as usize),
-                                Decoder::Simd => decode_yuyv_to_rgb_simd(yuyv, &mut rgb, width as usize, height as usize, true),
-                                _ => decode_yuyv_to_rgb_scalar(yuyv, &mut rgb, width as usize, height as usize),
-                            }
-                            egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
-                        }
+                    let color_image = if let Some(yuyv) = timestamped.frame.raw_yuyv() {
+                        let mut gpu_opt = self.gpu_decoder.lock().unwrap();
+                        decode_yuyv_to_image(
+                            yuyv,
+                            width,
+                            height,
+                            self.decoder,
+                            &mut gpu_opt,
+                            _frame.wgpu_render_state(),
+                            timestamped.avx2_available,
+                        )
                     } else {
-                        frame.as_ref().clone()
+                        let rgb = timestamped.frame.to_vec();
+                        egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
                     };
 
                     match &mut self.texture_handle {
