@@ -18,7 +18,7 @@ pub enum CameraError {
     FrameError(String),
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Decoder {
     Nokhwa,
     Scalar,
@@ -121,7 +121,7 @@ unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, heig
         let y_hi = _mm_unpackhi_epi8(y0, _mm_setzero_si128());
 
         let uv_lo = _mm_unpacklo_epi8(uv, _mm_setzero_si128());
-        let uv_hi = _mm_unpackhi_epi8(uv, _mm_setzero_si128());
+        let _uv_hi = _mm_unpackhi_epi8(uv, _mm_setzero_si128());
 
         let u_vec = _mm_unpacklo_epi16(uv_lo, _mm_setzero_si128());
         let v_vec = _mm_unpackhi_epi16(uv_lo, _mm_setzero_si128());
@@ -257,7 +257,7 @@ impl CameraCapture {
         let (width, height) = (format.width(), format.height());
 
         let supported = camera.compatible_fourcc();
-        eprintln!("Camera format: {:?} {}x{}", format.format(), width, height);
+        eprintln!("Camera format: {:?} {}x{} decoder={:?}", format.format(), width, height, decoder);
         if let Ok(formats) = &supported {
             eprintln!("Supported formats: {:?}", formats);
         }
@@ -286,7 +286,7 @@ impl CameraCapture {
             .map_err(|e| CameraError::FrameError(e.to_string()))?;
         let frame_ms = t0.elapsed().as_secs_f32() * 1000.0;
 
-        let t1 = Instant::now();
+        let _t1 = Instant::now();
 
         let width = self.width as usize;
         let height = self.height as usize;
@@ -303,6 +303,7 @@ impl CameraCapture {
 
         let mut rgb = vec![0u8; width * height * 3];
 
+        let decode_t0 = Instant::now();
         match self.decoder {
             Decoder::Nokhwa => {
                 let decoded = buffer
@@ -317,15 +318,14 @@ impl CameraCapture {
                 decode_yuyv_to_rgb_simd(raw, &mut rgb, width, height);
             }
         }
-
-        let decode_ms = t1.elapsed().as_secs_f32() * 1000.0;
+        let decode_ms = decode_t0.elapsed().as_secs_f32() * 1000.0;
 
         let t2 = Instant::now();
         let data = rgb;
         let copy_ms = t2.elapsed().as_secs_f32() * 1000.0;
 
-        eprintln!("camera timing: frame={:.1}ms decode={:.1}ms copy={:.1}ms total={:.1}ms",
-            frame_ms, decode_ms, copy_ms,
+        eprintln!("camera timing: decoder={} frame={:.1}ms decode={:.1}ms copy={:.1}ms total={:.1}ms",
+            self.decoder, frame_ms, decode_ms, copy_ms,
             frame_ms + decode_ms + copy_ms
         );
 
