@@ -257,20 +257,8 @@ unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, heig
         let g_hi = _mm_shuffle_epi8(_mm256_extracti128_si256(g_c, 1), pack_shuf);
         let b_hi = _mm_shuffle_epi8(_mm256_extracti128_si256(b_c, 1), pack_shuf);
 
-        store_rgb4(
-            dst,
-            dst_idx,
-            _mm_cvtsi128_si32(r_lo),
-            _mm_cvtsi128_si32(g_lo),
-            _mm_cvtsi128_si32(b_lo),
-        );
-        store_rgb4(
-            dst,
-            dst_idx + 12,
-            _mm_cvtsi128_si32(r_hi),
-            _mm_cvtsi128_si32(g_hi),
-            _mm_cvtsi128_si32(b_hi),
-        );
+        store_rgb4_simd(dst.as_mut_ptr().add(dst_idx), r_lo, g_lo, b_lo);
+        store_rgb4_simd(dst.as_mut_ptr().add(dst_idx + 12), r_hi, g_hi, b_hi);
         dst_idx += 24;
     }
 
@@ -307,23 +295,38 @@ unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, heig
     }
 }
 
-/// 把 4 个像素的 R/G/B 字节流交错写回 dst。
-/// r4/g4/b4 各为 4 个字节打包的 u32：低字节是第 0 个像素的通道值，依此类推。
-/// 依次取 r4/g4/b4 的 byte0/1/2/3 即可得到 R,G,B,R,G,B,... 的 RGB24 布局。
+/// 向量化交错写回 4 个像素的 RGB24（12 字节）。
+/// r/g/b 各含 4 个像素的通道值（字节 0-3）。
+///
+/// 流程：先 `unpacklo(r,g)` 得到 [R0,G0,R1,G1,R2,G2,R3,G3]，再用两个 shuffle
+/// 把 R/G 保留在 0,1,3,4,6,7,9,10 并把 B0..B3 放到 2,5,8,11，OR 后得到
+/// [R0,G0,B0,R1,G1,B1,R2,G2,B2,R3,G3,B3]。最后用 `_mm_maskmoveu_si128` 按掩码
+/// 只写前 12 字节，避免 RGB24（3 字节/像素）与 128 位存储不对齐导致的越界。
 #[inline]
-fn store_rgb4(dst: &mut [u8], idx: usize, r4: i32, g4: i32, b4: i32) {
-    dst[idx] = (r4 & 0xFF) as u8;
-    dst[idx + 1] = (g4 & 0xFF) as u8;
-    dst[idx + 2] = (b4 & 0xFF) as u8;
-    dst[idx + 3] = ((r4 >> 8) & 0xFF) as u8;
-    dst[idx + 4] = ((g4 >> 8) & 0xFF) as u8;
-    dst[idx + 5] = ((b4 >> 8) & 0xFF) as u8;
-    dst[idx + 6] = ((r4 >> 16) & 0xFF) as u8;
-    dst[idx + 7] = ((g4 >> 16) & 0xFF) as u8;
-    dst[idx + 8] = ((b4 >> 16) & 0xFF) as u8;
-    dst[idx + 9] = ((r4 >> 24) & 0xFF) as u8;
-    dst[idx + 10] = ((g4 >> 24) & 0xFF) as u8;
-    dst[idx + 11] = ((b4 >> 24) & 0xFF) as u8;
+#[cfg(target_arch = "x86_64")]
+unsafe fn store_rgb4_simd(
+    dst: *mut u8,
+    r: std::arch::x86_64::__m128i,
+    g: std::arch::x86_64::__m128i,
+    b: std::arch::x86_64::__m128i,
+) {
+    use std::arch::x86_64::*;
+
+    let rg = _mm_unpacklo_epi8(r, g);
+    let rg_keep = _mm_set_epi8(
+        -128i8, -128i8, -128i8, -128i8, -128i8, 7i8, 6i8, -128i8, 5i8, 4i8, -128i8,
+        3i8, 2i8, -128i8, 1i8, 0i8,
+    );
+    let b_place = _mm_set_epi8(
+        -128i8, -128i8, -128i8, -128i8, 3i8, -128i8, -128i8, 2i8, -128i8, -128i8,
+        1i8, -128i8, -128i8, 0i8, -128i8, -128i8,
+    );
+    let mask12 = _mm_set_epi8(
+        0i8, 0i8, 0i8, 0i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
+        -128i8, -128i8, -128i8, -128i8, -128i8,
+    );
+    let merged = _mm_or_si128(_mm_shuffle_epi8(rg, rg_keep), _mm_shuffle_epi8(b, b_place));
+    _mm_maskmoveu_si128(merged, mask12, dst as *mut i8);
 }
 
 pub struct CameraCapture {
