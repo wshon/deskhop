@@ -767,8 +767,9 @@ impl GpuDecoder {
         let mut uv_data = vec![0u8; uv_bytes];
         let pairs = (width as usize / 2).min(yuyv.len() / 4);
         for row in 0..height as usize {
+            let row_offset = row * width as usize * 2;
             for i in 0..pairs {
-                let src_base = i * 4;
+                let src_base = row_offset + i * 4;
                 let u = yuyv[src_base + 1];
                 let v = yuyv[src_base + 3];
                 let dst_base = row * width as usize * 2 + i * 4;
@@ -963,9 +964,14 @@ impl GpuDecoder {
         let rgba = staging_buffer.slice(..).get_mapped_range().to_vec();
         staging_buffer.unmap();
 
+        let row_pitch = bytes_per_row as usize;
         let mut pixels = Vec::with_capacity(pixel_count);
-        for chunk in rgba.chunks_exact(4) {
-            pixels.push(egui::Color32::from_rgb(chunk[0], chunk[1], chunk[2]));
+        for row in 0..height as usize {
+            let row_start = row * row_pitch;
+            for col in 0..width as usize {
+                let i = row_start + col * 4;
+                pixels.push(egui::Color32::from_rgb(rgba[i], rgba[i + 1], rgba[i + 2]));
+            }
         }
         Ok(egui::ColorImage {
             size: [width as usize, height as usize],
