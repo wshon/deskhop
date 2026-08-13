@@ -971,3 +971,114 @@ impl GpuDecoder {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rgb_to_yuv(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+        let r = r as f32;
+        let g = g as f32;
+        let b = b as f32;
+        let y = (0.299 * r + 0.587 * g + 0.114 * b).round().clamp(0.0, 255.0) as u8;
+        let u = (-0.169 * r - 0.331 * g + 0.5 * b + 128.0).round().clamp(0.0, 255.0) as u8;
+        let v = (0.5 * r - 0.419 * g - 0.081 * b + 128.0).round().clamp(0.0, 255.0) as u8;
+        (y, u, v)
+    }
+
+    fn make_test_yuyv(width: usize, height: usize) -> Vec<u8> {
+        let mut yuyv = Vec::with_capacity(width * height * 2);
+        for y in 0..height {
+            for x in (0..width).step_by(2) {
+                let (r0, g0, b0) = match (x, y) {
+                    (0, 0) => (255, 0, 0),
+                    (1, 0) => (0, 255, 0),
+                    (2, 0) => (0, 0, 255),
+                    (3, 0) => (255, 255, 255),
+                    (0, 1) => (0, 255, 255),
+                    (1, 1) => (255, 0, 255),
+                    (2, 1) => (255, 255, 0),
+                    _ => (0, 0, 0),
+                };
+                let (y0, u, _) = rgb_to_yuv(r0, g0, b0);
+                let (r1, g1, b1) = match (x + 1, y) {
+                    (1, 0) => (0, 255, 0),
+                    (2, 0) => (0, 0, 255),
+                    (3, 0) => (255, 255, 255),
+                    (4, 0) => (0, 0, 0),
+                    (1, 1) => (255, 0, 255),
+                    (2, 1) => (255, 255, 0),
+                    (3, 1) => (0, 0, 0),
+                    _ => (0, 0, 0),
+                };
+                let (y1, _, v) = rgb_to_yuv(r1, g1, b1);
+                yuyv.push(y0);
+                yuyv.push(u);
+                yuyv.push(y1);
+                yuyv.push(v);
+            }
+        }
+        yuyv
+    }
+
+    #[test]
+    fn test_scalar_vs_simd() {
+        let width = 4usize;
+        let height = 2usize;
+        let yuyv = make_test_yuyv(width, height);
+
+        let mut scalar_out = vec![0u8; width * height * 3];
+        decode_yuyv_to_rgb_scalar(&yuyv, &mut scalar_out, width, height);
+
+        let mut simd_out = vec![0u8; width * height * 3];
+        decode_yuyv_to_rgb_simd(&yuyv, &mut simd_out, width, height, true);
+
+        assert_eq!(scalar_out, simd_out, "Scalar and SIMD outputs must match");
+    }
+
+    #[test]
+    fn test_nokhwa_vs_scalar() {
+        let width = 4usize;
+        let height = 2usize;
+        let yuyv = make_test_yuyv(width, height);
+
+        let mut scalar_out = vec![0u8; width * height * 3];
+        decode_yuyv_to_rgb_scalar(&yuyv, &mut scalar_out, width, height);
+
+        let buffer = nokhwa::Buffer::new(
+            nokhwa::utils::Resolution::new(width as u32, height as u32),
+            &yuyv,
+            nokhwa::utils::FrameFormat::YUYV,
+        );
+        let nokhwa_img = buffer.decode_image::<nokhwa::pixel_format::RgbFormat>().unwrap();
+        let nokhwa_out = nokhwa_img.to_vec();
+
+        assert_eq!(scalar_out, nokhwa_out, "Scalar and Nokhwa outputs must match");
+    }
+
+    #[test]
+    fn test_gpu_vs_scalar() {
+        let width = 4u32;
+        let height = 2u32;
+        let yuyv = make_test_yuyv(width as usize, height as usize);
+
+        let mut scalar_out = vec![0u8; width as usize * height as usize * 3];
+        decode_yuyv_to_rgb_scalar(&yuyv, &mut scalar_out, width as usize, height as usize);
+
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("Failed to get adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
+            .expect("Failed to get device");
+
+        let mut gpu_decoder = GpuDecoder::new(
+            std::sync::Arc::new(device),
+            std::sync::Arc::new(queue),
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        let gpu_img = gpu_decoder.decode(&yuyv, width, height)
+            .expect("GPU decode failed");
+
+        assert_eq!(scalar_out, gpu_img.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect::<Vec<u8>>(), "Scalar and GPU outputs must match");
+    }
+}
