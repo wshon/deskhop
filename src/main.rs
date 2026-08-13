@@ -25,6 +25,13 @@ struct DeskHopMirrorApp {
     texture_handle: Option<egui::TextureHandle>,
     decoder: Decoder,
     gpu_decoder: std::sync::Mutex<Option<GpuDecoder>>,
+    camera_list: Vec<(String, CameraIndex)>,
+    selected_camera: usize,
+    paused: bool,
+    show_hud: bool,
+    fullscreen: bool,
+    maximized: bool,
+    last_latency_ms: f32,
 }
 
 struct FPSCounter {
@@ -85,12 +92,45 @@ impl CameraFpsCounter {
     }
 }
 
+/// 枚举可用摄像头。失败时回退到默认索引 0。
+fn list_cameras() -> Vec<(String, CameraIndex)> {
+    let mut list: Vec<(String, CameraIndex)> = Vec::new();
+    if let Some(backend) = nokhwa::native_api_backend() {
+        if let Ok(cams) = nokhwa::query(backend) {
+            for c in cams {
+                let name = c.human_name();
+                let idx = c.index().clone();
+                let label = if name.is_empty() {
+                    format!("Camera {:?}", idx)
+                } else {
+                    name
+                };
+                list.push((label, idx));
+            }
+        }
+    }
+    if list.is_empty() {
+        list.push(("Default Camera".to_string(), CameraIndex::default()));
+    }
+    list
+}
+
+/// 在保持宽高比的前提下把图片缩放到可用区域内。
+fn fit_keep_aspect(avail: Vec2, image: Vec2) -> Vec2 {
+    if image.x <= 0.0 || image.y <= 0.0 || avail.x <= 0.0 || avail.y <= 0.0 {
+        return avail;
+    }
+    let scale = (avail.x / image.x).min(avail.y / image.y);
+    (image * scale).min(avail)
+}
+
 impl DeskHopMirrorApp {
     fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         let frame_buffer = Arc::new(SharedSwapBuffer::new());
         let camera_running = Arc::new(AtomicBool::new(false));
         let camera_fps = Arc::new(CameraFpsCounter::new());
         let inter_frame_interval = Arc::new(SharedInterFrameInterval::new());
+        let camera_list = list_cameras();
 
         Self {
             frame_buffer,
@@ -103,6 +143,13 @@ impl DeskHopMirrorApp {
             texture_handle: None,
             decoder: Decoder::Scalar,
             gpu_decoder: std::sync::Mutex::new(None),
+            camera_list,
+            selected_camera: 0,
+            paused: false,
+            show_hud: true,
+            fullscreen: false,
+            maximized: false,
+            last_latency_ms: 0.0,
         }
     }
 
@@ -118,10 +165,15 @@ impl DeskHopMirrorApp {
         let camera_fps = self.camera_fps.clone();
         let inter_frame_interval = self.inter_frame_interval.clone();
         let decoder = self.decoder;
+        let index = self
+            .camera_list
+            .get(self.selected_camera)
+            .map(|(_, idx)| idx.clone())
+            .unwrap_or_default();
 
         std::thread::spawn(move || {
             let mut cam = match CameraCapture::new(
-                CameraIndex::default(),
+                index,
                 RequestedFormat::new::<RgbFormat>(
                     nokhwa::utils::RequestedFormatType::AbsoluteHighestResolution,
                 ),
@@ -146,7 +198,7 @@ impl DeskHopMirrorApp {
                         inter_frame_interval.tick();
                         frame_count += 1;
 
-                        if frame_count % 30 == 0 {
+                        if frame_count.is_multiple_of(30) {
                             eprintln!("Camera captured frame #{}: {}x{}", frame_count, frame.width(), frame.height());
                         }
 
@@ -184,114 +236,253 @@ impl DeskHopMirrorApp {
         }
 
         self.camera_running.store(false, Ordering::SeqCst);
+        self.paused = false;
         self.texture_handle = None;
         self.status = "Camera stopped".to_string();
         eprintln!("Camera stopped");
     }
+
+    /// 摄像头已由工具栏 ComboBox 更新：若正在运行则停止并重启流。
+    fn restart_for_camera(&mut self) {
+        let was_running = self.camera_running.load(Ordering::SeqCst);
+        if was_running {
+            self.stop_camera();
+            self.start_camera();
+        }
+        if let Some((name, _)) = self.camera_list.get(self.selected_camera) {
+            self.status = format!("Camera: {}", name);
+        }
+    }
+
+    /// 顶部工具栏：开始/暂停、摄像头选择、解码器切换、HUD 开关、最大化与全屏。
+    fn draw_toolbar(&mut self, ctx: &egui::Context) {
+        let old_camera = self.selected_camera;
+        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                let running = self.camera_running.load(Ordering::SeqCst);
+                let label = if !running {
+                    "Start"
+                } else if self.paused {
+                    "Resume"
+                } else {
+                    "Pause"
+                };
+                if ui.button(label).clicked() {
+                    if !running {
+                        self.start_camera();
+                    } else {
+                        self.paused = !self.paused;
+                        self.status = if self.paused {
+                            "Paused".to_string()
+                        } else {
+                            "Camera running".to_string()
+                        };
+                    }
+                }
+
+                ui.separator();
+
+                ui.label("Camera:");
+                let cam_text = self
+                    .camera_list
+                    .get(self.selected_camera)
+                    .map(|(name, _)| name.clone())
+                    .unwrap_or_default();
+                egui::ComboBox::from_id_salt("camera_select")
+                    .selected_text(cam_text)
+                    .show_ui(ui, |ui| {
+                        for (i, (name, _)) in self.camera_list.iter().enumerate() {
+                            ui.selectable_value(&mut self.selected_camera, i, name.clone());
+                        }
+                    });
+
+                ui.separator();
+
+                ui.label("Decoder:");
+                egui::ComboBox::from_id_salt("decoder_select")
+                    .selected_text(self.decoder.to_string())
+                    .show_ui(ui, |ui| {
+                        for d in [Decoder::Nokhwa, Decoder::Scalar, Decoder::Simd, Decoder::Gpu] {
+                            ui.selectable_value(&mut self.decoder, d, d.to_string());
+                        }
+                    });
+
+                ui.separator();
+
+                ui.toggle_value(&mut self.show_hud, "HUD");
+
+                ui.separator();
+
+                if ui
+                    .button(if self.maximized { "Restore" } else { "Maximize" })
+                    .clicked()
+                {
+                    self.maximized = !self.maximized;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(self.maximized));
+                }
+
+                if ui
+                    .button(if self.fullscreen {
+                        "Exit Fullscreen"
+                    } else {
+                        "Fullscreen"
+                    })
+                    .clicked()
+                {
+                    self.fullscreen = !self.fullscreen;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                }
+            });
+            ui.add_space(2.0);
+        });
+
+        // ComboBox 直接修改了 selected_camera，在面板闭包结束后统一处理切换。
+        if self.selected_camera != old_camera {
+            self.restart_for_camera();
+        }
+    }
+
+    /// 主画布：相机画面充满可用区域（保持宽高比、居中），并叠加 HUD。
+    fn draw_canvas(&mut self, ctx: &egui::Context) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(egui::Color32::BLACK))
+            .show(ctx, |ui| {
+                let avail = ui.available_size();
+                if let Some(handle) = &self.texture_handle {
+                    let img_size = handle.size_vec2();
+                    let fitted = fit_keep_aspect(avail, img_size);
+                    let rect = egui::Rect::from_center_size(ui.max_rect().center(), fitted);
+                    ui.painter().image(
+                        handle.id(),
+                        rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+
+                    if self.show_hud {
+                        self.draw_hud(ui, rect);
+                    }
+                } else {
+                    ui.centered_and_justified(|ui| {
+                        let text = if self.camera_running.load(Ordering::SeqCst) {
+                            if self.paused {
+                                "Paused"
+                            } else {
+                                "Waiting for camera frames..."
+                            }
+                        } else {
+                            "Camera preview will appear here"
+                        };
+                        ui.label(
+                            egui::RichText::new(text)
+                                .color(egui::Color32::GRAY)
+                                .size(18.0),
+                        );
+                    });
+                }
+            });
+    }
+
+    /// 在画面左上角叠加半透明状态面板。
+    fn draw_hud(&self, ui: &egui::Ui, image_rect: egui::Rect) {
+        let running = self.camera_running.load(Ordering::SeqCst);
+        let (w, h) = self.resolution;
+        let state = if !running {
+            "Stopped"
+        } else if self.paused {
+            "Paused"
+        } else {
+            "Running"
+        };
+        let text = format!(
+            "Resolution: {}x{}\nCamera FPS: {}\nUI FPS: {:.1}\nFrame interval: {:.1} ms\nLatency: {:.1} ms\nDecoder: {}\nState: {}",
+            w,
+            h,
+            self.camera_fps.fps(),
+            self.ui_fps_counter.fps,
+            self.inter_frame_interval.interval_ms() as f32,
+            self.last_latency_ms,
+            self.decoder,
+            state,
+        );
+        let padding = egui::vec2(10.0, 10.0);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text, egui::FontId::monospace(13.0), egui::Color32::WHITE);
+        let size = galley.size();
+        let box_rect =
+            egui::Rect::from_min_size(image_rect.min + padding, size + padding * 2.0);
+        ui.painter()
+            .rect_filled(box_rect, 4.0, egui::Color32::from_black_alpha(110));
+        ui.painter()
+            .galley(box_rect.min + padding, galley, egui::Color32::WHITE);
+    }
 }
 
 impl eframe::App for DeskHopMirrorApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("DeskHop Mirror");
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.draw_toolbar(ctx);
 
-            ui.horizontal(|ui| {
-                if ui.button("Start Camera").clicked() {
-                    self.start_camera();
+        let running = self.camera_running.load(Ordering::SeqCst);
+
+        // GPU 解码器需要 wgpu render state，切到 Gpu 时初始化一次。
+        if self.decoder == Decoder::Gpu {
+            if let Some(render_state) = frame.wgpu_render_state() {
+                let mut gpu_opt = self.gpu_decoder.lock().unwrap();
+                if gpu_opt.is_none() {
+                    *gpu_opt = Some(GpuDecoder::new(
+                        render_state.device.clone(),
+                        render_state.queue.clone(),
+                        render_state.target_format,
+                    ));
                 }
+            }
+        }
 
-                if ui.button("Stop Camera").clicked() {
-                    self.stop_camera();
-                }
-            });
+        // 仅在运行且未暂停时消费新帧并刷新画面（暂停即冻结最后一帧）。
+        if running && !self.paused {
+            if let Some(timestamped) = self.frame_buffer.read() {
+                let width = timestamped.width;
+                let height = timestamped.height;
+                self.resolution = (width, height);
+                self.ui_fps_counter.tick();
+                self.last_latency_ms =
+                    Instant::now().duration_since(timestamped.capture_time).as_secs_f32() * 1000.0;
 
-            ui.horizontal(|ui| {
-                ui.label("Decoder:");
-                for decoder in [Decoder::Nokhwa, Decoder::Scalar, Decoder::Simd, Decoder::Gpu] {
-                    ui.radio_value(&mut self.decoder, decoder, format!("{}", decoder));
-                }
-            });
-
-            ui.label(format!("Decoder: {}", self.decoder));
-
-            if self.decoder == Decoder::Gpu {
-                if let Some(render_state) = _frame.wgpu_render_state() {
+                let color_image = if let Some(yuyv) = timestamped.frame.raw_yuyv() {
                     let mut gpu_opt = self.gpu_decoder.lock().unwrap();
-                    if gpu_opt.is_none() {
-                        *gpu_opt = Some(GpuDecoder::new(
-                            render_state.device.clone(),
-                            render_state.queue.clone(),
-                            render_state.target_format,
-                        ));
-                    }
+                    decode_yuyv_to_image(
+                        yuyv,
+                        width,
+                        height,
+                        self.decoder,
+                        &mut gpu_opt,
+                        frame.wgpu_render_state(),
+                        timestamped.avx2_available,
+                    )
                 } else {
-                    ui.label("GPU decoder requires wgpu backend");
+                    let rgb = timestamped.frame.to_vec();
+                    egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
+                };
+
+                match &mut self.texture_handle {
+                    Some(handle) => {
+                        handle.set(color_image, TextureOptions::LINEAR);
+                    }
+                    None => {
+                        self.texture_handle = Some(
+                            ctx.load_texture("camera_frame", color_image, TextureOptions::LINEAR),
+                        );
+                        eprintln!("Texture created: {}x{}", width, height);
+                    }
                 }
             }
+        }
 
-            ui.label(format!("Status: {}", self.status));
+        self.draw_canvas(ctx);
 
-            let running = self.camera_running.load(Ordering::SeqCst);
-            if running {
-                if let Some(timestamped) = self.frame_buffer.read() {
-                    let width = timestamped.width;
-                    let height = timestamped.height;
-                    self.resolution = (width, height);
-
-                    let now = Instant::now();
-                    let latency = now.duration_since(timestamped.capture_time).as_secs_f32() * 1000.0;
-
-                    self.ui_fps_counter.tick();
-                    ui.label(format!("Resolution: {}x{}", width, height));
-                    ui.label(format!("Camera FPS: {}", self.camera_fps.fps()));
-                    ui.label(format!("UI FPS: {:.1}", self.ui_fps_counter.fps));
-                    ui.label(format!("Frame interval: {:.1}ms", self.inter_frame_interval.interval_ms() as f32));
-                    ui.label(format!("Latency: {:.1}ms", latency));
-
-                    let color_image = if let Some(yuyv) = timestamped.frame.raw_yuyv() {
-                        let mut gpu_opt = self.gpu_decoder.lock().unwrap();
-                        decode_yuyv_to_image(
-                            yuyv,
-                            width,
-                            height,
-                            self.decoder,
-                            &mut gpu_opt,
-                            _frame.wgpu_render_state(),
-                            timestamped.avx2_available,
-                        )
-                    } else {
-                        let rgb = timestamped.frame.to_vec();
-                        egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
-                    };
-
-                    match &mut self.texture_handle {
-                        Some(handle) => {
-                            handle.set(color_image, TextureOptions::LINEAR);
-                        }
-                        None => {
-                            self.texture_handle = Some(
-                                ui.ctx().load_texture(
-                                    "camera_frame",
-                                    color_image,
-                                    TextureOptions::LINEAR,
-                                ),
-                            );
-                            eprintln!("Texture created: {}x{}", width, height);
-                        }
-                    }
-
-                    if let Some(handle) = &self.texture_handle {
-                        ui.image(handle);
-                    }
-                } else {
-                    ui.label("Waiting for camera frames...");
-                }
-            } else {
-                ui.label("Camera preview will appear here");
-            }
-        });
-
-        if self.camera_running.load(Ordering::SeqCst) {
+        if running && !self.paused {
             ctx.request_repaint();
         }
     }

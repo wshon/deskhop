@@ -943,8 +943,8 @@ impl GpuDecoder {
         // wgpu 的 write_texture 要求 bytes_per_row 是 256 的倍数
         // （COPY_BYTES_PER_ROW_ALIGNMENT），因此把每行数据复制到按 256 对齐的
         // 行步长 padded 缓冲区中；行间剩余的 padding 补零。
-        let y_row_stride = ((width + 255) / 256 * 256) as usize;
-        let uv_row_stride = ((width * 2 + 255) / 256 * 256) as usize;
+        let y_row_stride = (width.div_ceil(256) * 256) as usize;
+        let uv_row_stride = ((width * 2).div_ceil(256) * 256) as usize;
         let uv_w = width as usize;
         for row in 0..height as usize {
             let y_src_start = row * width as usize;
@@ -1159,9 +1159,9 @@ impl GpuDecoder {
             view_formats: &[],
         });
 
-        let y_row_stride = ((width + 255) / 256 * 256) as usize;
-        let uv_row_stride = ((width * 2 + 255) / 256 * 256) as usize;
-        self.bytes_per_row = ((width * 4 + 255) / 256 * 256) as u64;
+        let y_row_stride = (width.div_ceil(256) * 256) as usize;
+        let uv_row_stride = ((width * 2).div_ceil(256) * 256) as usize;
+        self.bytes_per_row = ((width * 4).div_ceil(256) * 256) as u64;
         let y_len = width as usize * height as usize;
         let uv_len = width as usize * height as usize * 2;
         let y_padded_len = y_row_stride * height as usize;
