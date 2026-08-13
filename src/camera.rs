@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -149,35 +149,35 @@ unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, heig
 
         let y_shuf = _mm_set_epi8(
             -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
-            0i8, 2i8, 4i8, 6i8, 8i8, 10i8, 12i8, 14i8
+            0i8, 2i8, 4i8, 6i8, 8i8, 10i8, 12i8, 14i8,
         );
         let u_shuf = _mm_set_epi8(
             -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
-            1i8, 5i8, 9i8, 13i8, -128i8, -128i8, -128i8, -128i8
+            1i8, 5i8, 9i8, 13i8, -128i8, -128i8, -128i8, -128i8,
         );
         let v_shuf = _mm_set_epi8(
             -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
-            3i8, 7i8, 11i8, 15i8, -128i8, -128i8, -128i8, -128i8
+            3i8, 7i8, 11i8, 15i8, -128i8, -128i8, -128i8, -128i8,
         );
 
-        let y_shuffled = _mm_shuffle_epi8(chunk, y_shuf);
-        let u_shuffled = _mm_shuffle_epi8(chunk, u_shuf);
-        let v_shuffled = _mm_shuffle_epi8(chunk, v_shuf);
+        let y_shufed = _mm_shuffle_epi8(chunk, y_shuf);
+        let u_shufed = _mm_shuffle_epi8(chunk, u_shuf);
+        let v_shufed = _mm_shuffle_epi8(chunk, v_shuf);
 
-        let y = _mm_unpacklo_epi8(y_shuffled, _mm_setzero_si128());
-        let u = _mm_unpacklo_epi8(u_shuffled, _mm_setzero_si128());
-        let v = _mm_unpacklo_epi8(v_shuffled, _mm_setzero_si128());
+        let y = _mm_unpacklo_epi8(y_shufed, _mm_setzero_si128());
+        let u = _mm_unpacklo_epi8(u_shufed, _mm_setzero_si128());
+        let v = _mm_unpacklo_epi8(v_shufed, _mm_setzero_si128());
 
         let u_pack = _mm_packus_epi16(u, u);
         let v_pack = _mm_packus_epi16(v, v);
 
         let u_bcast_shuf = _mm_set_epi8(
             -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
-            3i8, 3i8, 2i8, 2i8, 1i8, 1i8, 0i8, 0i8
+            0i8, 0i8, 1i8, 1i8, 2i8, 2i8, 3i8, 3i8,
         );
         let v_bcast_shuf = _mm_set_epi8(
             -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
-            3i8, 3i8, 2i8, 2i8, 1i8, 1i8, 0i8, 0i8
+            0i8, 0i8, 1i8, 1i8, 2i8, 2i8, 3i8, 3i8,
         );
 
         let u_bcast = _mm_shuffle_epi8(u_pack, u_bcast_shuf);
@@ -192,81 +192,50 @@ unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, heig
 
         let c298 = _mm_mullo_epi16(y_sub, _mm_set1_epi16(298));
 
-        let r = _mm_add_epi16(_mm_add_epi16(c298, _mm_mullo_epi16(e, _mm_set1_epi16(409))), _mm_set1_epi16(128));
-        let g = _mm_add_epi16(_mm_sub_epi16(_mm_sub_epi16(c298, _mm_mullo_epi16(d, _mm_set1_epi16(100))), _mm_mullo_epi16(e, _mm_set1_epi16(208))), _mm_set1_epi16(128));
-        let b = _mm_add_epi16(_mm_mullo_epi16(d, _mm_set1_epi16(516)), _mm_add_epi16(c298, _mm_set1_epi16(128)));
+        let r = _mm_add_epi16(
+            _mm_add_epi16(c298, _mm_mullo_epi16(e, _mm_set1_epi16(409))),
+            _mm_set1_epi16(128),
+        );
+        let g = _mm_add_epi16(
+            _mm_sub_epi16(
+                _mm_sub_epi16(c298, _mm_mullo_epi16(d, _mm_set1_epi16(100))),
+                _mm_mullo_epi16(e, _mm_set1_epi16(208)),
+            ),
+            _mm_set1_epi16(128),
+        );
+        let b = _mm_add_epi16(
+            _mm_mullo_epi16(d, _mm_set1_epi16(516)),
+            _mm_add_epi16(c298, _mm_set1_epi16(128)),
+        );
 
         let r_pack = _mm_packus_epi16(r, r);
         let g_pack = _mm_packus_epi16(g, g);
         let b_pack = _mm_packus_epi16(b, b);
 
-        let r_lo = _mm_castsi128_ps(r_pack);
-        let g_lo = _mm_castsi128_ps(g_pack);
-        let b_lo = _mm_castsi128_ps(b_pack);
+        let r_shuf = _mm_set_epi8(
+            -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
+            0i8, 2i8, 4i8, 6i8, -128i8, -128i8, -128i8, -128i8,
+        );
+        let g_shuf = _mm_set_epi8(
+            -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
+            1i8, 3i8, 5i8, 7i8, -128i8, -128i8, -128i8, -128i8,
+        );
+        let b_shuf = _mm_set_epi8(
+            -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
+            8i8, 10i8, 12i8, 14i8, -128i8, -128i8, -128i8, -128i8,
+        );
 
-        let r0 = _mm_extract_epi8(_mm_castps_si128(r_lo), 0) as u8;
-        let g0 = _mm_extract_epi8(_mm_castps_si128(g_lo), 0) as u8;
-        let b0 = _mm_extract_epi8(_mm_castps_si128(b_lo), 0) as u8;
-        dst[dst_idx] = r0;
-        dst[dst_idx + 1] = g0;
-        dst[dst_idx + 2] = b0;
-        dst_idx += 3;
+        let r_shufed = _mm_shuffle_epi8(r_pack, r_shuf);
+        let g_shufed = _mm_shuffle_epi8(g_pack, g_shuf);
+        let b_shufed = _mm_shuffle_epi8(b_pack, b_shuf);
 
-        let r1 = _mm_extract_epi8(_mm_castps_si128(r_lo), 1) as u8;
-        let g1 = _mm_extract_epi8(_mm_castps_si128(g_lo), 1) as u8;
-        let b1 = _mm_extract_epi8(_mm_castps_si128(b_lo), 1) as u8;
-        dst[dst_idx] = r1;
-        dst[dst_idx + 1] = g1;
-        dst[dst_idx + 2] = b1;
-        dst_idx += 3;
+        let rgb = _mm_or_si128(
+            _mm_or_si128(r_shufed, _mm_slli_epi16(g_shufed, 8)),
+            _mm_slli_epi16(b_shufed, 4),
+        );
 
-        let r2 = _mm_extract_epi8(_mm_castps_si128(r_lo), 2) as u8;
-        let g2 = _mm_extract_epi8(_mm_castps_si128(g_lo), 2) as u8;
-        let b2 = _mm_extract_epi8(_mm_castps_si128(b_lo), 2) as u8;
-        dst[dst_idx] = r2;
-        dst[dst_idx + 1] = g2;
-        dst[dst_idx + 2] = b2;
-        dst_idx += 3;
-
-        let r3 = _mm_extract_epi8(_mm_castps_si128(r_lo), 3) as u8;
-        let g3 = _mm_extract_epi8(_mm_castps_si128(g_lo), 3) as u8;
-        let b3 = _mm_extract_epi8(_mm_castps_si128(b_lo), 3) as u8;
-        dst[dst_idx] = r3;
-        dst[dst_idx + 1] = g3;
-        dst[dst_idx + 2] = b3;
-        dst_idx += 3;
-
-        let r4 = _mm_extract_epi8(_mm_castps_si128(r_lo), 4) as u8;
-        let g4 = _mm_extract_epi8(_mm_castps_si128(g_lo), 4) as u8;
-        let b4 = _mm_extract_epi8(_mm_castps_si128(b_lo), 4) as u8;
-        dst[dst_idx] = r4;
-        dst[dst_idx + 1] = g4;
-        dst[dst_idx + 2] = b4;
-        dst_idx += 3;
-
-        let r5 = _mm_extract_epi8(_mm_castps_si128(r_lo), 5) as u8;
-        let g5 = _mm_extract_epi8(_mm_castps_si128(g_lo), 5) as u8;
-        let b5 = _mm_extract_epi8(_mm_castps_si128(b_lo), 5) as u8;
-        dst[dst_idx] = r5;
-        dst[dst_idx + 1] = g5;
-        dst[dst_idx + 2] = b5;
-        dst_idx += 3;
-
-        let r6 = _mm_extract_epi8(_mm_castps_si128(r_lo), 6) as u8;
-        let g6 = _mm_extract_epi8(_mm_castps_si128(g_lo), 6) as u8;
-        let b6 = _mm_extract_epi8(_mm_castps_si128(b_lo), 6) as u8;
-        dst[dst_idx] = r6;
-        dst[dst_idx + 1] = g6;
-        dst[dst_idx + 2] = b6;
-        dst_idx += 3;
-
-        let r7 = _mm_extract_epi8(_mm_castps_si128(r_lo), 7) as u8;
-        let g7 = _mm_extract_epi8(_mm_castps_si128(g_lo), 7) as u8;
-        let b7 = _mm_extract_epi8(_mm_castps_si128(b_lo), 7) as u8;
-        dst[dst_idx] = r7;
-        dst[dst_idx + 1] = g7;
-        dst[dst_idx + 2] = b7;
-        dst_idx += 3;
+        _mm_storeu_si128(dst.as_mut_ptr().add(dst_idx) as *mut __m128i, rgb);
+        dst_idx += 12;
     }
 
     if dst_idx < total_rgb_bytes {
@@ -754,6 +723,25 @@ impl GpuDecoder {
             uv_data[last + 1] = uv_data[last + 1];
         }
 
+        let y_row_stride = ((width + 255) / 256 * 256) as usize;
+        let uv_row_stride = ((((width + 1) / 2 * 2) + 255) / 256 * 256) as usize;
+        let mut y_padded = vec![0u8; y_row_stride * height as usize];
+        let mut uv_padded = vec![0u8; uv_row_stride * height as usize];
+        for row in 0..height as usize {
+            let y_src_start = row * width as usize;
+            let y_dst_start = row * y_row_stride;
+            let y_row_len = (width as usize).min(y_data.len() - y_src_start);
+            if y_row_len > 0 {
+                y_padded[y_dst_start..y_dst_start + y_row_len].copy_from_slice(&y_data[y_src_start..y_src_start + y_row_len]);
+            }
+            let uv_src_start = row * uv_w * 2;
+            let uv_dst_start = row * uv_row_stride;
+            let uv_row_len = uv_w * 2;
+            if uv_src_start + uv_row_len <= uv_data.len() {
+                uv_padded[uv_dst_start..uv_dst_start + uv_row_len].copy_from_slice(&uv_data[uv_src_start..uv_src_start + uv_row_len]);
+            }
+        }
+
         self.queue.write_texture(
             wgpu::ImageCopyTexture {
                 texture: &self.y_texture,
@@ -761,10 +749,10 @@ impl GpuDecoder {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            y_data,
+            &y_padded,
             wgpu::ImageDataLayout {
                 offset: 0,
-                bytes_per_row: Some(width),
+                bytes_per_row: Some(y_row_stride as u32),
                 rows_per_image: Some(height),
             },
             wgpu::Extent3d {
@@ -781,10 +769,10 @@ impl GpuDecoder {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &uv_data,
+            &uv_padded,
             wgpu::ImageDataLayout {
                 offset: 0,
-                bytes_per_row: Some((uv_w * 2) as u32),
+                bytes_per_row: Some(uv_row_stride as u32),
                 rows_per_image: Some(height),
             },
             wgpu::Extent3d {
