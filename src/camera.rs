@@ -7,7 +7,7 @@ use thiserror::Error;
 use nokhwa::pixel_format::RgbFormat;
 use nokhwa::utils::{CameraIndex, RequestedFormat};
 use nokhwa::Camera;
-use egui::ColorImage;
+use wgpu::*;
 
 #[derive(Debug, Error)]
 pub enum CameraError {
@@ -23,6 +23,7 @@ pub enum Decoder {
     Nokhwa,
     Scalar,
     Simd,
+    Gpu,
 }
 
 impl std::fmt::Display for Decoder {
@@ -31,12 +32,13 @@ impl std::fmt::Display for Decoder {
             Decoder::Nokhwa => write!(f, "Nokhwa"),
             Decoder::Scalar => write!(f, "Scalar"),
             Decoder::Simd => write!(f, "SIMD"),
+            Decoder::Gpu => write!(f, "GPU"),
         }
     }
 }
 
 #[inline]
-fn decode_yuyv_to_rgb_scalar(src: &[u8], dst: &mut [u8], width: usize, height: usize) {
+pub fn decode_yuyv_to_rgb_scalar(src: &[u8], dst: &mut [u8], width: usize, height: usize) {
     let pixel_count = width * height;
     if dst.len() < pixel_count * 3 {
         return;
@@ -117,7 +119,7 @@ fn decode_yuyv_to_rgb_scalar(src: &[u8], dst: &mut [u8], width: usize, height: u
 }
 
 #[inline]
-fn decode_yuyv_to_rgb_simd(src: &[u8], dst: &mut [u8], width: usize, height: usize, avx2: bool) {
+pub fn decode_yuyv_to_rgb_simd(src: &[u8], dst: &mut [u8], width: usize, height: usize, avx2: bool) {
     let pixel_count = width * height;
     if dst.len() < pixel_count * 3 {
         return;
@@ -343,6 +345,7 @@ impl CameraCapture {
         }
 
         let mut rgb = vec![0u8; width * height * 3];
+        let mut raw_yuyv = None;
 
         let decode_t0 = Instant::now();
         match self.decoder {
@@ -357,6 +360,10 @@ impl CameraCapture {
             }
             Decoder::Simd => {
                 decode_yuyv_to_rgb_simd(raw, &mut rgb, width, height, self.avx2_available);
+            }
+            Decoder::Gpu => {
+                raw_yuyv = Some(raw.to_vec());
+                rgb.clear();
             }
         }
         let decode_ms = decode_t0.elapsed().as_secs_f32() * 1000.0;
@@ -374,6 +381,7 @@ impl CameraCapture {
             data,
             width: self.width,
             height: self.height,
+            raw_yuyv,
         })
     }
 }
@@ -388,6 +396,7 @@ pub struct Frame {
     data: Vec<u8>,
     width: u32,
     height: u32,
+    pub raw_yuyv: Option<Vec<u8>>,
 }
 
 impl Frame {
@@ -402,11 +411,10 @@ impl Frame {
     pub fn to_vec(&self) -> Vec<u8> {
         self.data.clone()
     }
-}
 
-pub struct TimestampedFrame {
-    pub frame: Arc<ColorImage>,
-    pub capture_time: Instant,
+    pub fn raw_yuyv(&self) -> Option<&[u8]> {
+        self.raw_yuyv.as_deref()
+    }
 }
 
 pub struct InterFrameInterval {
@@ -498,5 +506,448 @@ impl SharedSwapBuffer {
 
     pub fn read(&self) -> Option<Arc<TimestampedFrame>> {
         self.inner.lock().unwrap().read()
+    }
+}
+
+pub struct TimestampedFrame {
+    pub frame: Arc<egui::ColorImage>,
+    pub raw_yuyv: Option<Vec<u8>>,
+    pub width: u32,
+    pub height: u32,
+    pub capture_time: Instant,
+}
+
+pub struct GpuDecoder {
+    device: std::sync::Arc<wgpu::Device>,
+    queue: std::sync::Arc<wgpu::Queue>,
+    pipeline: wgpu::RenderPipeline,
+    bind_group_layout: wgpu::BindGroupLayout,
+    y_texture: wgpu::Texture,
+    uv_texture: wgpu::Texture,
+    sampler: wgpu::Sampler,
+    width: u32,
+    height: u32,
+    output_format: wgpu::TextureFormat,
+}
+
+const VS_SOURCE: &str = r#"
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@vertex
+fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
+    var pos = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(1.0, -1.0),
+        vec2<f32>(-1.0, 1.0),
+        vec2<f32>(-1.0, 1.0),
+        vec2<f32>(1.0, -1.0),
+        vec2<f32>(1.0, 1.0),
+    );
+    var uvs = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(1.0, 0.0),
+    );
+    var output: VertexOutput;
+    output.position = vec4<f32>(pos[vertex_index], 0.0, 1.0);
+    output.uv = uvs[vertex_index];
+    return output;
+}
+"#;
+
+const FS_SOURCE: &str = r#"
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@group(0) @binding(0) var y_tex: texture_2d<f32>;
+@group(0) @binding(1) var uv_tex: texture_2d<f32>;
+@group(0) @binding(2) var y_samp: sampler;
+@group(0) @binding(3) var uv_samp: sampler;
+
+@fragment
+fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let y = textureSample(y_tex, y_samp, input.uv).r;
+    let uv = textureSample(uv_tex, uv_samp, input.uv).rg;
+    let u = uv.x - 0.5;
+    let v = uv.y - 0.5;
+    let r = y + 1.402 * v;
+    let g = y - 0.344136 * u - 0.714136 * v;
+    let b = y + 1.772 * u;
+    return vec4<f32>(r, g, b, 1.0);
+}
+"#;
+
+impl GpuDecoder {
+    pub fn new(
+        device: std::sync::Arc<wgpu::Device>,
+        queue: std::sync::Arc<wgpu::Queue>,
+        output_format: wgpu::TextureFormat,
+    ) -> Self {
+        let vs_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("YUV VS"),
+            source: wgpu::ShaderSource::Wgsl(VS_SOURCE.into()),
+        });
+
+        let fs_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("YUV FS"),
+            source: wgpu::ShaderSource::Wgsl(FS_SOURCE.into()),
+        });
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("YUV bind group layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("YUV pipeline layout"),
+            bind_group_layouts: &[&bind_group_layout],
+            push_constant_ranges: &[],
+        });
+
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("YUV render pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &vs_module,
+                entry_point: "vs_main",
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &fs_module,
+                entry_point: "fs_main",
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: output_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+                unclipped_depth: false,
+            },
+            multisample: wgpu::MultisampleState::default(),
+            depth_stencil: None,
+            multiview: None,
+            cache: None,
+        });
+
+        let y_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Y texture"),
+            size: wgpu::Extent3d::default(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+
+        let uv_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("UV texture"),
+            size: wgpu::Extent3d::default(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rg8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+
+        Self {
+            device,
+            queue,
+            pipeline,
+            bind_group_layout,
+            y_texture,
+            uv_texture,
+            sampler,
+            width: 0,
+            height: 0,
+            output_format,
+        }
+    }
+
+    pub fn decode(
+        &mut self,
+        yuyv: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<egui::ColorImage, String> {
+        if self.width != width || self.height != height {
+            self.resize(width, height)?;
+        }
+
+        let pixel_count = (width * height) as usize;
+        let y_bytes = pixel_count;
+        let uv_w = ((width + 1) / 2).max(1) as usize;
+        let uv_bytes = uv_w * height as usize * 2;
+
+        let y_data = &yuyv[0..y_bytes.min(yuyv.len())];
+        let mut uv_data = vec![0u8; uv_bytes];
+        let pairs = (width as usize / 2).min(yuyv.len() / 4);
+        for i in 0..pairs {
+            let src_base = i * 4;
+            let dst_base = i * 2;
+            uv_data[dst_base] = yuyv[src_base + 1];
+            uv_data[dst_base + 1] = yuyv[src_base + 3];
+        }
+        if width % 2 != 0 && pairs > 0 {
+            let last = (pairs - 1) * 2;
+            uv_data[last] = uv_data[last];
+            uv_data[last + 1] = uv_data[last + 1];
+        }
+
+        self.queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &self.y_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            y_data,
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(width),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        self.queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &self.uv_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &uv_data,
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some((uv_w * 2) as u32),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width: uv_w as u32,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        let output_texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("YUV output texture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.output_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let output_view = output_texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let buffer_size = (width * height * 4) as u64;
+        let staging_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("YUV readback staging buffer"),
+            size: buffer_size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("YUV bind group"),
+            layout: &self.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &self.y_texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(
+                        &self.uv_texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("YUV decode encoder"),
+        });
+
+        {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("YUV render pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &output_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            render_pass.set_pipeline(&self.pipeline);
+            render_pass.set_bind_group(0, &bind_group, &[]);
+            render_pass.draw(0..6, 0..1);
+        }
+
+        encoder.copy_texture_to_buffer(
+            wgpu::ImageCopyTexture {
+                texture: &output_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::ImageCopyBuffer {
+                buffer: &staging_buffer,
+                layout: wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let barrier_clone = barrier.clone();
+        staging_buffer.slice(..).map_async(wgpu::MapMode::Read, move |_| {
+            barrier_clone.wait();
+        });
+        barrier.wait();
+
+        let rgba = staging_buffer.slice(..).get_mapped_range().to_vec();
+        staging_buffer.unmap();
+
+        let mut pixels = Vec::with_capacity(pixel_count);
+        for chunk in rgba.chunks_exact(4) {
+            pixels.push(egui::Color32::from_rgb(chunk[0], chunk[1], chunk[2]));
+        }
+        Ok(egui::ColorImage {
+            size: [width as usize, height as usize],
+            pixels,
+        })
+    }
+
+    fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
+        self.width = width;
+        self.height = height;
+
+        self.y_texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Y texture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+
+        let uv_w = ((width + 1) / 2).max(1);
+        self.uv_texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("UV texture"),
+            size: wgpu::Extent3d {
+                width: uv_w,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rg8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+
+        Ok(())
     }
 }
