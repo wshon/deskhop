@@ -51,16 +51,29 @@ impl CameraCapture {
     }
 
     pub fn next_frame(&mut self) -> Result<Frame, CameraError> {
-        let frame = self
+        let t0 = Instant::now();
+        let buffer = self
             .camera
             .frame()
             .map_err(|e| CameraError::FrameError(e.to_string()))?;
+        let frame_ms = t0.elapsed().as_secs_f32() * 1000.0;
 
-        let decoded = frame.decode_image::<RgbFormat>()
+        let t1 = Instant::now();
+        let decoded = buffer.decode_image::<RgbFormat>()
             .map_err(|e| CameraError::FrameError(e.to_string()))?;
+        let decode_ms = t1.elapsed().as_secs_f32() * 1000.0;
+
+        let t2 = Instant::now();
+        let data = decoded.to_vec();
+        let copy_ms = t2.elapsed().as_secs_f32() * 1000.0;
+
+        eprintln!("camera timing: frame={:.1}ms decode={:.1}ms copy={:.1}ms total={:.1}ms",
+            frame_ms, decode_ms, copy_ms,
+            frame_ms + decode_ms + copy_ms
+        );
 
         Ok(Frame {
-            data: decoded.to_vec(),
+            data,
             width: decoded.width(),
             height: decoded.height(),
         })
