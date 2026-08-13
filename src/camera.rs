@@ -148,114 +148,122 @@ unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, heig
         let chunk = _mm_loadu_si128(src.as_ptr().add(src_idx) as *const __m128i);
         src_idx += 16;
 
-        let y0 = _mm_and_si128(chunk, _mm_set1_epi8(0xFFu8 as i8));
-        let uv = _mm_and_si128(_mm_srli_epi16(chunk, 8), _mm_set1_epi8(0xFFu8 as i8));
+        let y_shuf = _mm_set_epi8(
+            -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
+            14i8, 12i8, 10i8, 8i8, 6i8, 4i8, 2i8, 0i8
+        );
+        let u_shuf = _mm_set_epi8(
+            -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
+            -128i8, -128i8, -128i8, -128i8, 13i8, 9i8, 5i8, 1i8
+        );
+        let v_shuf = _mm_set_epi8(
+            -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
+            -128i8, -128i8, -128i8, -128i8, 15i8, 11i8, 7i8, 3i8
+        );
 
-        let y_lo = _mm_unpacklo_epi8(y0, _mm_setzero_si128());
-        let y_hi = _mm_unpackhi_epi8(y0, _mm_setzero_si128());
+        let y_shuffled = _mm_shuffle_epi8(chunk, y_shuf);
+        let u_shuffled = _mm_shuffle_epi8(chunk, u_shuf);
+        let v_shuffled = _mm_shuffle_epi8(chunk, v_shuf);
 
-        let uv_lo = _mm_unpacklo_epi8(uv, _mm_setzero_si128());
-        let _uv_hi = _mm_unpackhi_epi8(uv, _mm_setzero_si128());
+        let y = _mm_unpacklo_epi8(y_shuffled, _mm_setzero_si128());
+        let u = _mm_unpacklo_epi8(u_shuffled, _mm_setzero_si128());
+        let v = _mm_unpacklo_epi8(v_shuffled, _mm_setzero_si128());
 
-        let u_vec = _mm_unpacklo_epi16(uv_lo, _mm_setzero_si128());
-        let v_vec = _mm_unpackhi_epi16(uv_lo, _mm_setzero_si128());
+        let u_pack = _mm_packus_epi16(u, u);
+        let v_pack = _mm_packus_epi16(v, v);
 
-        let u_bcast = _mm_shuffle_epi32(u_vec, 0);
-        let v_bcast = _mm_shuffle_epi32(v_vec, 0);
+        let u_bcast_shuf = _mm_set_epi8(
+            -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
+            3i8, 3i8, 2i8, 2i8, 1i8, 1i8, 0i8, 0i8
+        );
+        let v_bcast_shuf = _mm_set_epi8(
+            -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
+            3i8, 3i8, 2i8, 2i8, 1i8, 1i8, 0i8, 0i8
+        );
 
-        let d = _mm_sub_epi16(u_bcast, _mm_set1_epi16(128));
-        let e = _mm_sub_epi16(v_bcast, _mm_set1_epi16(128));
+        let u_bcast = _mm_shuffle_epi8(u_pack, u_bcast_shuf);
+        let v_bcast = _mm_shuffle_epi8(v_pack, v_bcast_shuf);
 
-        let y0_sub = _mm_sub_epi16(y_lo, _mm_set1_epi16(16));
-        let y1_sub = _mm_sub_epi16(y_hi, _mm_set1_epi16(16));
+        let u_vec = _mm_unpacklo_epi8(u_bcast, _mm_setzero_si128());
+        let v_vec = _mm_unpacklo_epi8(v_bcast, _mm_setzero_si128());
 
-        let c298_0 = _mm_mullo_epi16(y0_sub, _mm_set1_epi16(298));
-        let c298_1 = _mm_mullo_epi16(y1_sub, _mm_set1_epi16(298));
+        let y_sub = _mm_sub_epi16(y, _mm_set1_epi16(16));
+        let d = _mm_sub_epi16(u_vec, _mm_set1_epi16(128));
+        let e = _mm_sub_epi16(v_vec, _mm_set1_epi16(128));
 
-        let r0 = _mm_add_epi16(_mm_add_epi16(c298_0, _mm_mullo_epi16(e, _mm_set1_epi16(409))), _mm_set1_epi16(128));
-        let r1 = _mm_add_epi16(_mm_add_epi16(c298_1, _mm_mullo_epi16(e, _mm_set1_epi16(409))), _mm_set1_epi16(128));
+        let c298 = _mm_mullo_epi16(y_sub, _mm_set1_epi16(298));
 
-        let g0 = _mm_add_epi16(_mm_sub_epi16(_mm_sub_epi16(c298_0, _mm_mullo_epi16(d, _mm_set1_epi16(100))), _mm_mullo_epi16(e, _mm_set1_epi16(208))), _mm_set1_epi16(128));
-        let g1 = _mm_add_epi16(_mm_sub_epi16(_mm_sub_epi16(c298_1, _mm_mullo_epi16(d, _mm_set1_epi16(100))), _mm_mullo_epi16(e, _mm_set1_epi16(208))), _mm_set1_epi16(128));
+        let r = _mm_add_epi16(_mm_add_epi16(c298, _mm_mullo_epi16(e, _mm_set1_epi16(409))), _mm_set1_epi16(128));
+        let g = _mm_add_epi16(_mm_sub_epi16(_mm_sub_epi16(c298, _mm_mullo_epi16(d, _mm_set1_epi16(100))), _mm_mullo_epi16(e, _mm_set1_epi16(208))), _mm_set1_epi16(128));
+        let b = _mm_add_epi16(_mm_mullo_epi16(d, _mm_set1_epi16(516)), _mm_add_epi16(c298, _mm_set1_epi16(128)));
 
-        let b0 = _mm_add_epi16(_mm_mullo_epi16(d, _mm_set1_epi16(516)), _mm_add_epi16(c298_0, _mm_set1_epi16(128)));
-        let b1 = _mm_add_epi16(_mm_mullo_epi16(d, _mm_set1_epi16(516)), _mm_add_epi16(c298_1, _mm_set1_epi16(128)));
+        let r_pack = _mm_packus_epi16(r, r);
+        let g_pack = _mm_packus_epi16(g, g);
+        let b_pack = _mm_packus_epi16(b, b);
 
-        let r_pack = _mm_packus_epi16(r0, r1);
-        let g_pack = _mm_packus_epi16(g0, g1);
-        let b_pack = _mm_packus_epi16(b0, b1);
+        let r_lo = _mm_castsi128_ps(r_pack);
+        let g_lo = _mm_castsi128_ps(g_pack);
+        let b_lo = _mm_castsi128_ps(b_pack);
 
-        let r_bytes = _mm_castsi128_ps(r_pack);
-        let g_bytes = _mm_castsi128_ps(g_pack);
-        let b_bytes = _mm_castsi128_ps(b_pack);
-
-        let r_hi = _mm_castps_si128(r_bytes);
-        let g_hi = _mm_castps_si128(g_bytes);
-        let b_hi = _mm_castps_si128(b_bytes);
-
-        let r0 = _mm_extract_epi8(r_hi, 0) as u8;
-        let g0 = _mm_extract_epi8(g_hi, 0) as u8;
-        let b0 = _mm_extract_epi8(b_hi, 0) as u8;
+        let r0 = _mm_extract_epi8(_mm_castps_si128(r_lo), 0) as u8;
+        let g0 = _mm_extract_epi8(_mm_castps_si128(g_lo), 0) as u8;
+        let b0 = _mm_extract_epi8(_mm_castps_si128(b_lo), 0) as u8;
         dst[dst_idx] = r0;
         dst[dst_idx + 1] = g0;
         dst[dst_idx + 2] = b0;
         dst_idx += 3;
 
-        let r1 = _mm_extract_epi8(r_hi, 1) as u8;
-        let g1 = _mm_extract_epi8(g_hi, 1) as u8;
-        let b1 = _mm_extract_epi8(b_hi, 1) as u8;
+        let r1 = _mm_extract_epi8(_mm_castps_si128(r_lo), 1) as u8;
+        let g1 = _mm_extract_epi8(_mm_castps_si128(g_lo), 1) as u8;
+        let b1 = _mm_extract_epi8(_mm_castps_si128(b_lo), 1) as u8;
         dst[dst_idx] = r1;
         dst[dst_idx + 1] = g1;
         dst[dst_idx + 2] = b1;
         dst_idx += 3;
 
-        let r2 = _mm_extract_epi8(r_hi, 2) as u8;
-        let g2 = _mm_extract_epi8(g_hi, 2) as u8;
-        let b2 = _mm_extract_epi8(b_hi, 2) as u8;
+        let r2 = _mm_extract_epi8(_mm_castps_si128(r_lo), 2) as u8;
+        let g2 = _mm_extract_epi8(_mm_castps_si128(g_lo), 2) as u8;
+        let b2 = _mm_extract_epi8(_mm_castps_si128(b_lo), 2) as u8;
         dst[dst_idx] = r2;
         dst[dst_idx + 1] = g2;
         dst[dst_idx + 2] = b2;
         dst_idx += 3;
 
-        let r3 = _mm_extract_epi8(r_hi, 3) as u8;
-        let g3 = _mm_extract_epi8(g_hi, 3) as u8;
-        let b3 = _mm_extract_epi8(b_hi, 3) as u8;
+        let r3 = _mm_extract_epi8(_mm_castps_si128(r_lo), 3) as u8;
+        let g3 = _mm_extract_epi8(_mm_castps_si128(g_lo), 3) as u8;
+        let b3 = _mm_extract_epi8(_mm_castps_si128(b_lo), 3) as u8;
         dst[dst_idx] = r3;
         dst[dst_idx + 1] = g3;
         dst[dst_idx + 2] = b3;
         dst_idx += 3;
 
-        let r_lo = _mm_castps_si128(_mm_movehl_ps(r_bytes, r_bytes));
-        let g_lo = _mm_castps_si128(_mm_movehl_ps(g_bytes, g_bytes));
-        let b_lo = _mm_castps_si128(_mm_movehl_ps(b_bytes, b_bytes));
-
-        let r4 = _mm_extract_epi8(r_lo, 4) as u8;
-        let g4 = _mm_extract_epi8(g_lo, 4) as u8;
-        let b4 = _mm_extract_epi8(b_lo, 4) as u8;
+        let r4 = _mm_extract_epi8(_mm_castps_si128(r_lo), 4) as u8;
+        let g4 = _mm_extract_epi8(_mm_castps_si128(g_lo), 4) as u8;
+        let b4 = _mm_extract_epi8(_mm_castps_si128(b_lo), 4) as u8;
         dst[dst_idx] = r4;
         dst[dst_idx + 1] = g4;
         dst[dst_idx + 2] = b4;
         dst_idx += 3;
 
-        let r5 = _mm_extract_epi8(r_lo, 5) as u8;
-        let g5 = _mm_extract_epi8(g_lo, 5) as u8;
-        let b5 = _mm_extract_epi8(b_lo, 5) as u8;
+        let r5 = _mm_extract_epi8(_mm_castps_si128(r_lo), 5) as u8;
+        let g5 = _mm_extract_epi8(_mm_castps_si128(g_lo), 5) as u8;
+        let b5 = _mm_extract_epi8(_mm_castps_si128(b_lo), 5) as u8;
         dst[dst_idx] = r5;
         dst[dst_idx + 1] = g5;
         dst[dst_idx + 2] = b5;
         dst_idx += 3;
 
-        let r6 = _mm_extract_epi8(r_lo, 6) as u8;
-        let g6 = _mm_extract_epi8(g_lo, 6) as u8;
-        let b6 = _mm_extract_epi8(b_lo, 6) as u8;
+        let r6 = _mm_extract_epi8(_mm_castps_si128(r_lo), 6) as u8;
+        let g6 = _mm_extract_epi8(_mm_castps_si128(g_lo), 6) as u8;
+        let b6 = _mm_extract_epi8(_mm_castps_si128(b_lo), 6) as u8;
         dst[dst_idx] = r6;
         dst[dst_idx + 1] = g6;
         dst[dst_idx + 2] = b6;
         dst_idx += 3;
 
-        let r7 = _mm_extract_epi8(r_lo, 7) as u8;
-        let g7 = _mm_extract_epi8(g_lo, 7) as u8;
-        let b7 = _mm_extract_epi8(b_lo, 7) as u8;
+        let r7 = _mm_extract_epi8(_mm_castps_si128(r_lo), 7) as u8;
+        let g7 = _mm_extract_epi8(_mm_castps_si128(g_lo), 7) as u8;
+        let b7 = _mm_extract_epi8(_mm_castps_si128(b_lo), 7) as u8;
         dst[dst_idx] = r7;
         dst[dst_idx + 1] = g7;
         dst[dst_idx + 2] = b7;
