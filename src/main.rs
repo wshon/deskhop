@@ -9,7 +9,7 @@ use nokhwa::pixel_format::RgbFormat;
 use nokhwa::utils::{CameraIndex, RequestedFormat};
 
 mod camera;
-use camera::{CameraCapture, SharedInterFrameInterval, SharedSwapBuffer, TimestampedFrame};
+use camera::{CameraCapture, Decoder, SharedInterFrameInterval, SharedSwapBuffer, TimestampedFrame};
 
 struct DeskHopMirrorApp {
     frame_buffer: Arc<SharedSwapBuffer>,
@@ -20,6 +20,7 @@ struct DeskHopMirrorApp {
     inter_frame_interval: Arc<SharedInterFrameInterval>,
     resolution: (u32, u32),
     texture_handle: Option<egui::TextureHandle>,
+    decoder: Decoder,
 }
 
 struct FPSCounter {
@@ -96,6 +97,7 @@ impl DeskHopMirrorApp {
             inter_frame_interval,
             resolution: (640, 480),
             texture_handle: None,
+            decoder: Decoder::Scalar,
         }
     }
 
@@ -110,6 +112,7 @@ impl DeskHopMirrorApp {
         let running = self.camera_running.clone();
         let camera_fps = self.camera_fps.clone();
         let inter_frame_interval = self.inter_frame_interval.clone();
+        let decoder = self.decoder;
 
         std::thread::spawn(move || {
             let mut cam = match CameraCapture::new(
@@ -117,6 +120,7 @@ impl DeskHopMirrorApp {
                 RequestedFormat::new::<RgbFormat>(
                     nokhwa::utils::RequestedFormatType::AbsoluteHighestResolution,
                 ),
+                decoder,
             ) {
                 Ok(cam) => cam,
                 Err(e) => {
@@ -195,6 +199,15 @@ impl eframe::App for DeskHopMirrorApp {
                     self.stop_camera();
                 }
             });
+
+            ui.horizontal(|ui| {
+                ui.label("Decoder:");
+                for decoder in [Decoder::Nokhwa, Decoder::Scalar, Decoder::Simd] {
+                    ui.radio_value(&mut self.decoder, decoder, format!("{}", decoder));
+                }
+            });
+
+            ui.label(format!("Decoder: {}", self.decoder));
 
             ui.label(format!("Status: {}", self.status));
 
