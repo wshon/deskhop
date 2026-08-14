@@ -10,8 +10,8 @@ use nokhwa::utils::{CameraIndex, RequestedFormat};
 
 mod camera;
 use camera::{
-    decode_yuyv_to_image, CameraCapture, Decoder, GpuDecoder, SharedInterFrameInterval,
-    SharedSwapBuffer, TimestampedFrame,
+    decode_yuyv_to_image, decode_yuyv_to_rgb_scalar, decode_yuyv_to_rgb_simd, CameraCapture,
+    Decoder, GpuDecoder, SharedInterFrameInterval, SharedSwapBuffer, TimestampedFrame,
 };
 
 struct DeskHopMirrorApp {
@@ -25,6 +25,7 @@ struct DeskHopMirrorApp {
     resolution: (u32, u32),
     texture_handle: Option<egui::TextureHandle>,
     decoder: Decoder,
+    prev_decoder: Decoder,
     gpu_decoder: std::sync::Mutex<Option<GpuDecoder>>,
     camera_list: Vec<(String, CameraIndex)>,
     selected_camera: usize,
@@ -177,6 +178,7 @@ impl DeskHopMirrorApp {
             resolution: (640, 480),
             texture_handle: None,
             decoder: Decoder::Scalar,
+            prev_decoder: Decoder::Scalar,
             gpu_decoder: std::sync::Mutex::new(None),
             camera_list,
             selected_camera: 0,
@@ -296,7 +298,13 @@ impl DeskHopMirrorApp {
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
-                let running = self.camera_running.load(Ordering::SeqCst);
+        let running = self.camera_running.load(Ordering::SeqCst);
+
+        // 解码器切换后强制用新解码器重解当前帧（立即生效，无需等新帧）。
+        if self.decoder != self.prev_decoder {
+            self.prev_decoder = self.decoder;
+            self.last_frame_capture = None;
+        }
                 let label = if self.paused {
                     "Resume"
                 } else if running {
@@ -536,7 +544,187 @@ impl eframe::App for DeskHopMirrorApp {
     }
 }
 
+/// 进程累计 CPU 时间（秒），用于基准模式计算 CPU 占用率。
+/// Windows 通过 GetProcessTimes 取内核+用户时间；其它平台返回 0。
+#[cfg(target_os = "windows")]
+fn process_cpu_seconds() -> f64 {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn GetProcessTimes(
+            process: *mut std::ffi::c_void,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+    }
+    unsafe {
+        let mut create = FileTime { low: 0, high: 0 };
+        let mut exit = FileTime { low: 0, high: 0 };
+        let mut kernel = FileTime { low: 0, high: 0 };
+        let mut user = FileTime { low: 0, high: 0 };
+        let h = GetCurrentProcess();
+        if GetProcessTimes(h, &mut create, &mut exit, &mut kernel, &mut user) != 0 {
+            let k = ((kernel.high as u64) << 32) | kernel.low as u64;
+            let u = ((user.high as u64) << 32) | user.low as u64;
+            (k + u) as f64 / 10_000_000.0
+        } else {
+            0.0
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn process_cpu_seconds() -> f64 {
+    0.0
+}
+
+/// 用指定解码器对单帧 YUYV 解码（与 GUI 相同的代码路径）。
+fn bench_decode(
+    decoder: Decoder,
+    gpu: &mut Option<GpuDecoder>,
+    yuyv: &[u8],
+    width: u32,
+    height: u32,
+) {
+    match decoder {
+        Decoder::Gpu => {
+            if let Some(g) = gpu.as_mut() {
+                let _ = g.decode(yuyv, width, height);
+            }
+        }
+        Decoder::Simd => {
+            let mut rgb = vec![0u8; width as usize * height as usize * 3];
+            decode_yuyv_to_rgb_simd(
+                yuyv,
+                &mut rgb,
+                width as usize,
+                height as usize,
+                is_x86_feature_detected!("avx2"),
+            );
+        }
+        // Nokhwa 与 Scalar 走同一标量路径（与 GUI 行为一致）。
+        Decoder::Nokhwa | Decoder::Scalar => {
+            let mut rgb = vec![0u8; width as usize * height as usize * 3];
+            decode_yuyv_to_rgb_scalar(yuyv, &mut rgb, width as usize, height as usize);
+        }
+    }
+}
+
+/// 单解码器基准：采集 + 解码运行 `seconds` 秒，返回统计摘要。
+fn bench_single(seconds: f64, decoder: Decoder) -> String {
+    let mut gpu: Option<GpuDecoder> = None;
+    if decoder == Decoder::Gpu {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("wgpu adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
+            .expect("wgpu device");
+        gpu = Some(GpuDecoder::new(
+            std::sync::Arc::new(device),
+            std::sync::Arc::new(queue),
+            wgpu::TextureFormat::Rgba8Unorm,
+        ));
+    }
+
+    let mut cam = match CameraCapture::new(
+        CameraIndex::default(),
+        RequestedFormat::new::<RgbFormat>(
+            nokhwa::utils::RequestedFormatType::AbsoluteHighestResolution,
+        ),
+        decoder,
+    ) {
+        Ok(c) => c,
+        Err(e) => return format!("decoder={:12} camera init failed: {e}", decoder),
+    };
+
+    let cpu0 = process_cpu_seconds();
+    let start = Instant::now();
+    let mut frames: u64 = 0;
+    let mut decode_ms_sum: f64 = 0.0;
+
+    while start.elapsed().as_secs_f64() < seconds {
+        match cam.next_frame() {
+            Ok(frame) => {
+                let (w, h) = (frame.width(), frame.height());
+                if let Some(yuyv) = frame.raw_yuyv() {
+                    let t0 = Instant::now();
+                    bench_decode(decoder, &mut gpu, yuyv, w, h);
+                    decode_ms_sum += t0.elapsed().as_secs_f64() * 1000.0;
+                    frames += 1;
+                }
+            }
+            Err(e) => {
+                eprintln!("frame error: {e}");
+                break;
+            }
+        }
+    }
+
+    let wall = start.elapsed().as_secs_f64().max(0.001);
+    let cpu = (process_cpu_seconds() - cpu0).max(0.0);
+    let cpu_pct = cpu / wall * 100.0;
+    let avg = if frames > 0 { decode_ms_sum / frames as f64 } else { 0.0 };
+    format!(
+        "{:<12} {:>7.2} {:>6.1}% {:>7} {:>6.1} {:>10.3}ms",
+        decoder,
+        wall,
+        cpu_pct,
+        frames,
+        frames as f64 / wall,
+        avg,
+    )
+}
+
+/// CLI 基准入口：`--bench [seconds] [nokhwa|scalar|simd|gpu|all]`。
+fn run_benchmark(seconds: f64, decoder: Option<Decoder>) {
+    let decoders: Vec<Decoder> = match decoder {
+        Some(d) => vec![d],
+        None => vec![Decoder::Nokhwa, Decoder::Scalar, Decoder::Simd, Decoder::Gpu],
+    };
+    println!(
+        "=== DeskHop Mirror benchmark: {:.1}s capture+decode per decoder ===",
+        seconds
+    );
+    println!(
+        "{:<12} {:>7} {:>7} {:>7} {:>6} {:>12}",
+        "decoder", "wall", "cpu%", "frames", "fps", "avg_decode"
+    );
+    println!("{}", "-".repeat(58));
+    for d in decoders {
+        println!("{}", bench_single(seconds, d));
+    }
+}
+
 fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--bench") {
+        let seconds: f64 = args
+            .get(pos + 1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(5.0);
+        let name = args.get(pos + 2).map(|s| s.as_str()).unwrap_or("all");
+        let decoder = match name {
+            "nokhwa" => Some(Decoder::Nokhwa),
+            "scalar" => Some(Decoder::Scalar),
+            "simd" => Some(Decoder::Simd),
+            "gpu" => Some(Decoder::Gpu),
+            "all" => None,
+            _ => {
+                eprintln!("unknown decoder '{name}' (use nokhwa/scalar/simd/gpu/all)");
+                return Ok(());
+            }
+        };
+        run_benchmark(seconds, decoder);
+        return Ok(());
+    }
+
     tracing_subscriber::fmt::init();
 
     let options = eframe::NativeOptions {
