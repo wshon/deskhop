@@ -384,37 +384,70 @@ impl CameraCapture {
             .map_err(|e| CameraError::FrameError(e.to_string()))?;
         let frame_ms = t0.elapsed().as_secs_f32() * 1000.0;
 
-        let _t1 = Instant::now();
-
-        let width = self.width as usize;
-        let height = self.height as usize;
-        let expected_len = width * height * 2;
-        let raw = buffer.buffer();
-
-        if raw.len() < expected_len {
-            return Err(CameraError::FrameError(format!(
-                "buffer too small: {} < {}",
-                raw.len(),
-                expected_len
-            )));
-        }
+        // 以实际交付帧的分辨率为准，而非请求格式（高分辨率下相机常压缩交付）。
+        let res = buffer.resolution();
+        let width = res.width_x;
+        let height = res.height_y;
+        self.width = width;
+        self.height = height;
 
         let t2 = Instant::now();
-        let data = vec![0u8; 0];
-        let raw_yuyv = Some(raw[..expected_len.min(raw.len())].to_vec());
-        let copy_ms = t2.elapsed().as_secs_f32() * 1000.0;
+        // 相机实际帧格式不一定是 YUYV（如 1080p 常见 MJPEG 压缩帧，体积远小于
+        // width*height*2）。仅当为 YUYV 时才抽取原始数据供自定义解码器使用；
+        // 其它格式由 nokhwa 解码为 RGB，上层走 Frame::to_vec() 回退路径。
+        if buffer.source_frame_format() == nokhwa::utils::FrameFormat::YUYV {
+            let expected_len = width as usize * height as usize * 2;
+            let raw = buffer.buffer();
+            if raw.len() < expected_len {
+                return Err(CameraError::FrameError(format!(
+                    "YUYV buffer too small: {} < {} ({}x{})",
+                    raw.len(),
+                    expected_len,
+                    width,
+                    height
+                )));
+            }
+            let raw_yuyv = Some(raw[..expected_len].to_vec());
+            let copy_ms = t2.elapsed().as_secs_f32() * 1000.0;
 
-        eprintln!("camera timing: decoder={} frame={:.1}ms copy={:.1}ms total={:.1}ms",
-            self.decoder, frame_ms, copy_ms,
-            frame_ms + copy_ms
-        );
+            eprintln!(
+                "camera timing: decoder={} format=YUYV frame={:.1}ms copy={:.1}ms total={:.1}ms",
+                self.decoder,
+                frame_ms,
+                copy_ms,
+                frame_ms + copy_ms
+            );
 
-        Ok(Frame {
-            data,
-            width: self.width,
-            height: self.height,
-            raw_yuyv,
-        })
+            Ok(Frame {
+                data: Vec::new(),
+                width,
+                height,
+                raw_yuyv,
+            })
+        } else {
+            let img = buffer
+                .decode_image::<nokhwa::pixel_format::RgbFormat>()
+                .map_err(|e| CameraError::FrameError(e.to_string()))?;
+            let w = img.width();
+            let h = img.height();
+            let data = img.to_vec();
+            let decode_ms = t2.elapsed().as_secs_f32() * 1000.0;
+
+            eprintln!(
+                "camera timing: decoder={} format=RGB frame={:.1}ms decode={:.1}ms total={:.1}ms",
+                self.decoder,
+                frame_ms,
+                decode_ms,
+                frame_ms + decode_ms
+            );
+
+            Ok(Frame {
+                data,
+                width: w,
+                height: h,
+                raw_yuyv: None,
+            })
+        }
     }
 }
 
