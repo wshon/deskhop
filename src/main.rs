@@ -1,4 +1,4 @@
-#![warn(clippy::all)]
+﻿#![warn(clippy::all)]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -17,9 +17,10 @@ use camera::{
 struct DeskHopMirrorApp {
     frame_buffer: Arc<SharedSwapBuffer>,
     camera_running: Arc<AtomicBool>,
-    status: String,
+    camera_thread: Option<std::thread::JoinHandle<()>>,
     ui_fps_counter: FPSCounter,
     camera_fps: Arc<CameraFpsCounter>,
+    frame_timing: Arc<SharedFrameTiming>,
     inter_frame_interval: Arc<SharedInterFrameInterval>,
     resolution: (u32, u32),
     texture_handle: Option<egui::TextureHandle>,
@@ -30,8 +31,10 @@ struct DeskHopMirrorApp {
     paused: bool,
     show_hud: bool,
     fullscreen: bool,
-    maximized: bool,
     last_latency_ms: f32,
+    hud_text: String,
+    hud_last_update: Instant,
+    last_frame_capture: Option<Instant>,
 }
 
 struct FPSCounter {
@@ -63,7 +66,7 @@ impl FPSCounter {
 
 struct CameraFpsCounter {
     frames: AtomicU32,
-    last_update: Instant,
+    last_update: std::sync::Mutex<Instant>,
     fps: AtomicU32,
 }
 
@@ -71,7 +74,7 @@ impl CameraFpsCounter {
     fn new() -> Self {
         Self {
             frames: AtomicU32::new(0),
-            last_update: Instant::now(),
+            last_update: std::sync::Mutex::new(Instant::now()),
             fps: AtomicU32::new(0),
         }
     }
@@ -79,16 +82,46 @@ impl CameraFpsCounter {
     fn tick(&self) {
         self.frames.fetch_add(1, Ordering::Relaxed);
         let now = Instant::now();
-        let elapsed = now.duration_since(self.last_update).as_secs_f32();
+        let mut last = self.last_update.lock().unwrap();
+        let elapsed = now.duration_since(*last).as_secs_f32();
         if elapsed >= 1.0 {
             let count = self.frames.swap(0, Ordering::Relaxed);
             let fps = (count as f32 / elapsed).round() as u32;
             self.fps.store(fps, Ordering::Relaxed);
+            *last = now;
         }
     }
 
     fn fps(&self) -> u32 {
         self.fps.load(Ordering::Relaxed)
+    }
+}
+
+/// 记录相机线程每帧的解码数据（原运行时日志打印的内容），供 HUD 展示。
+#[derive(Clone, Default)]
+struct FrameTiming {
+    format: String,
+    decode_ms: f32,
+    frame_count: u64,
+}
+
+struct SharedFrameTiming {
+    inner: std::sync::Mutex<FrameTiming>,
+}
+
+impl SharedFrameTiming {
+    fn new() -> Self {
+        Self {
+            inner: std::sync::Mutex::new(FrameTiming::default()),
+        }
+    }
+
+    fn record(&self, timing: FrameTiming) {
+        *self.inner.lock().unwrap() = timing;
+    }
+
+    fn snapshot(&self) -> FrameTiming {
+        self.inner.lock().unwrap().clone()
     }
 }
 
@@ -129,15 +162,17 @@ impl DeskHopMirrorApp {
         let frame_buffer = Arc::new(SharedSwapBuffer::new());
         let camera_running = Arc::new(AtomicBool::new(false));
         let camera_fps = Arc::new(CameraFpsCounter::new());
+        let frame_timing = Arc::new(SharedFrameTiming::new());
         let inter_frame_interval = Arc::new(SharedInterFrameInterval::new());
         let camera_list = list_cameras();
 
         Self {
             frame_buffer,
             camera_running,
-            status: "Ready".to_string(),
+            camera_thread: None,
             ui_fps_counter: FPSCounter::new(),
             camera_fps,
+            frame_timing,
             inter_frame_interval,
             resolution: (640, 480),
             texture_handle: None,
@@ -148,8 +183,10 @@ impl DeskHopMirrorApp {
             paused: false,
             show_hud: true,
             fullscreen: false,
-            maximized: false,
             last_latency_ms: 0.0,
+            hud_text: String::new(),
+            hud_last_update: Instant::now(),
+            last_frame_capture: None,
         }
     }
 
@@ -158,11 +195,10 @@ impl DeskHopMirrorApp {
             return;
         }
 
-        self.status = "Starting camera...".to_string();
-
         let buffer = self.frame_buffer.clone();
         let running = self.camera_running.clone();
         let camera_fps = self.camera_fps.clone();
+        let frame_timing = self.frame_timing.clone();
         let inter_frame_interval = self.inter_frame_interval.clone();
         let decoder = self.decoder;
         let index = self
@@ -171,7 +207,7 @@ impl DeskHopMirrorApp {
             .map(|(_, idx)| idx.clone())
             .unwrap_or_default();
 
-        std::thread::spawn(move || {
+        let handle = std::thread::spawn(move || {
             let mut cam = match CameraCapture::new(
                 index,
                 RequestedFormat::new::<RgbFormat>(
@@ -192,15 +228,21 @@ impl DeskHopMirrorApp {
             let mut frame_count = 0u32;
 
             while running.load(Ordering::SeqCst) {
+                let t0 = Instant::now();
                 match cam.next_frame() {
                     Ok(frame) => {
                         camera_fps.tick();
                         inter_frame_interval.tick();
                         frame_count += 1;
-
-                        if frame_count.is_multiple_of(30) {
-                            eprintln!("Camera captured frame #{}: {}x{}", frame_count, frame.width(), frame.height());
-                        }
+                        frame_timing.record(FrameTiming {
+                            format: if frame.raw_yuyv().is_some() {
+                                "YUYV".to_string()
+                            } else {
+                                "RGB".to_string()
+                            },
+                            decode_ms: t0.elapsed().as_secs_f32() * 1000.0,
+                            frame_count: frame_count as u64,
+                        });
 
                         let width = frame.width();
                         let height = frame.height();
@@ -221,63 +263,58 @@ impl DeskHopMirrorApp {
                 }
             }
 
-            eprintln!("Camera thread stopped, total frames: {}", frame_count);
             running.store(false, Ordering::SeqCst);
         });
 
+        self.camera_thread = Some(handle);
         self.camera_running.store(true, Ordering::SeqCst);
-        self.status = "Camera running".to_string();
-        eprintln!("Camera started, waiting for frames...");
     }
 
-    fn stop_camera(&mut self) {
-        if !self.camera_running.load(Ordering::SeqCst) {
-            return;
+    /// 停止相机线程（信号 + 等待退出）。暂停与切换共用。
+    fn stop_camera_thread(&mut self) {
+        if self.camera_running.load(Ordering::SeqCst) {
+            self.camera_running.store(false, Ordering::SeqCst);
         }
-
-        self.camera_running.store(false, Ordering::SeqCst);
-        self.paused = false;
-        self.texture_handle = None;
-        self.status = "Camera stopped".to_string();
-        eprintln!("Camera stopped");
+        if let Some(handle) = self.camera_thread.take() {
+            let _ = handle.join();
+        }
     }
 
     /// 摄像头已由工具栏 ComboBox 更新：若正在运行则停止并重启流。
     fn restart_for_camera(&mut self) {
         let was_running = self.camera_running.load(Ordering::SeqCst);
+        self.stop_camera_thread();
+        self.paused = false;
         if was_running {
-            self.stop_camera();
             self.start_camera();
-        }
-        if let Some((name, _)) = self.camera_list.get(self.selected_camera) {
-            self.status = format!("Camera: {}", name);
         }
     }
 
-    /// 顶部工具栏：开始/暂停、摄像头选择、解码器切换、HUD 开关、最大化与全屏。
+    /// 顶部工具栏：开始/暂停、摄像头选择、解码器切换、HUD 开关与全屏。
     fn draw_toolbar(&mut self, ctx: &egui::Context) {
         let old_camera = self.selected_camera;
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 let running = self.camera_running.load(Ordering::SeqCst);
-                let label = if !running {
-                    "Start"
-                } else if self.paused {
+                let label = if self.paused {
                     "Resume"
-                } else {
+                } else if running {
                     "Pause"
+                } else {
+                    "Start"
                 };
                 if ui.button(label).clicked() {
-                    if !running {
+                    if self.paused {
+                        // 恢复：重新启动采集线程
+                        self.paused = false;
                         self.start_camera();
+                    } else if running {
+                        // 暂停：停止相机线程（真正停止捕获），保留最后一帧
+                        self.paused = true;
+                        self.stop_camera_thread();
                     } else {
-                        self.paused = !self.paused;
-                        self.status = if self.paused {
-                            "Paused".to_string()
-                        } else {
-                            "Camera running".to_string()
-                        };
+                        self.start_camera();
                     }
                 }
 
@@ -315,14 +352,6 @@ impl DeskHopMirrorApp {
                 ui.separator();
 
                 if ui
-                    .button(if self.maximized { "Restore" } else { "Maximize" })
-                    .clicked()
-                {
-                    self.maximized = !self.maximized;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(self.maximized));
-                }
-
-                if ui
                     .button(if self.fullscreen {
                         "Exit Fullscreen"
                     } else {
@@ -345,32 +374,33 @@ impl DeskHopMirrorApp {
 
     /// 主画布：相机画面充满可用区域（保持宽高比、居中），并叠加 HUD。
     fn draw_canvas(&mut self, ctx: &egui::Context) {
+        let show_hud = self.show_hud;
+        let texture_id = self.texture_handle.as_ref().map(|h| h.id());
+        let img_size = self.texture_handle.as_ref().map(|h| h.size_vec2());
+
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(egui::Color32::BLACK))
             .show(ctx, |ui| {
                 let avail = ui.available_size();
-                if let Some(handle) = &self.texture_handle {
-                    let img_size = handle.size_vec2();
-                    let fitted = fit_keep_aspect(avail, img_size);
+                if let (Some(tid), Some(isz)) = (texture_id, img_size) {
+                    let fitted = fit_keep_aspect(avail, isz);
                     let rect = egui::Rect::from_center_size(ui.max_rect().center(), fitted);
                     ui.painter().image(
-                        handle.id(),
+                        tid,
                         rect,
                         egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                         egui::Color32::WHITE,
                     );
 
-                    if self.show_hud {
+                    if show_hud {
                         self.draw_hud(ui, rect);
                     }
                 } else {
                     ui.centered_and_justified(|ui| {
-                        let text = if self.camera_running.load(Ordering::SeqCst) {
-                            if self.paused {
-                                "Paused"
-                            } else {
-                                "Waiting for camera frames..."
-                            }
+                        let text = if self.paused {
+                            "Paused"
+                        } else if self.camera_running.load(Ordering::SeqCst) {
+                            "Waiting for camera frames..."
                         } else {
                             "Camera preview will appear here"
                         };
@@ -384,28 +414,40 @@ impl DeskHopMirrorApp {
             });
     }
 
-    /// 在画面左上角叠加半透明状态面板。
-    fn draw_hud(&self, ui: &egui::Ui, image_rect: egui::Rect) {
-        let running = self.camera_running.load(Ordering::SeqCst);
-        let (w, h) = self.resolution;
-        let state = if !running {
-            "Stopped"
-        } else if self.paused {
-            "Paused"
-        } else {
-            "Running"
-        };
-        let text = format!(
-            "Resolution: {}x{}\nCamera FPS: {}\nUI FPS: {:.1}\nFrame interval: {:.1} ms\nLatency: {:.1} ms\nDecoder: {}\nState: {}",
-            w,
-            h,
-            self.camera_fps.fps(),
-            self.ui_fps_counter.fps,
-            self.inter_frame_interval.interval_ms() as f32,
-            self.last_latency_ms,
-            self.decoder,
-            state,
-        );
+    /// 在画面左上角叠加半透明状态面板。文本每 ~250ms 重建一次，数值不会
+    /// 变化过快；展示的是原运行时日志打印的数据（格式/解码耗时/帧数等）。
+    fn draw_hud(&mut self, ui: &egui::Ui, image_rect: egui::Rect) {
+        let now = Instant::now();
+        if now.duration_since(self.hud_last_update).as_millis() >= 250 || self.hud_text.is_empty()
+        {
+            let running = self.camera_running.load(Ordering::SeqCst);
+            let (w, h) = self.resolution;
+            let state = if self.paused {
+                "Paused"
+            } else if !running {
+                "Stopped"
+            } else {
+                "Running"
+            };
+            let timing = self.frame_timing.snapshot();
+            self.hud_text = format!(
+                "Resolution: {}x{}\nFormat: {}\nCamera FPS: {}\nUI FPS: {:.1}\nDecode: {:.1} ms\nFrame interval: {:.1} ms\nLatency: {:.1} ms\nFrames: {}\nDecoder: {}\nState: {}",
+                w,
+                h,
+                timing.format,
+                self.camera_fps.fps(),
+                self.ui_fps_counter.fps,
+                timing.decode_ms,
+                self.inter_frame_interval.interval_ms() as f32,
+                self.last_latency_ms,
+                timing.frame_count,
+                self.decoder,
+                state,
+            );
+            self.hud_last_update = now;
+        }
+
+        let text = self.hud_text.clone();
         let padding = egui::vec2(10.0, 10.0);
         let galley = ui
             .painter()
@@ -441,40 +483,46 @@ impl eframe::App for DeskHopMirrorApp {
         }
 
         // 仅在运行且未暂停时消费新帧并刷新画面（暂停即冻结最后一帧）。
+        // 用 capture_time 去重：UI 重绘频率可能高于相机帧率，相同帧不重复
+        // 解码/上传，避免浪费 CPU。
         if running && !self.paused {
             if let Some(timestamped) = self.frame_buffer.read() {
-                let width = timestamped.width;
-                let height = timestamped.height;
-                self.resolution = (width, height);
-                self.ui_fps_counter.tick();
-                self.last_latency_ms =
-                    Instant::now().duration_since(timestamped.capture_time).as_secs_f32() * 1000.0;
+                if self.last_frame_capture != Some(timestamped.capture_time) {
+                    self.last_frame_capture = Some(timestamped.capture_time);
 
-                let color_image = if let Some(yuyv) = timestamped.frame.raw_yuyv() {
-                    let mut gpu_opt = self.gpu_decoder.lock().unwrap();
-                    decode_yuyv_to_image(
-                        yuyv,
-                        width,
-                        height,
-                        self.decoder,
-                        &mut gpu_opt,
-                        frame.wgpu_render_state(),
-                        timestamped.avx2_available,
-                    )
-                } else {
-                    let rgb = timestamped.frame.to_vec();
-                    egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
-                };
+                    let width = timestamped.width;
+                    let height = timestamped.height;
+                    self.resolution = (width, height);
+                    self.ui_fps_counter.tick();
+                    self.last_latency_ms =
+                        Instant::now().duration_since(timestamped.capture_time).as_secs_f32() * 1000.0;
 
-                match &mut self.texture_handle {
-                    Some(handle) => {
-                        handle.set(color_image, TextureOptions::LINEAR);
-                    }
-                    None => {
-                        self.texture_handle = Some(
-                            ctx.load_texture("camera_frame", color_image, TextureOptions::LINEAR),
-                        );
-                        eprintln!("Texture created: {}x{}", width, height);
+                    let color_image = if let Some(yuyv) = timestamped.frame.raw_yuyv() {
+                        let mut gpu_opt = self.gpu_decoder.lock().unwrap();
+                        decode_yuyv_to_image(
+                            yuyv,
+                            width,
+                            height,
+                            self.decoder,
+                            &mut gpu_opt,
+                            frame.wgpu_render_state(),
+                            timestamped.avx2_available,
+                        )
+                    } else {
+                        let rgb = timestamped.frame.to_vec();
+                        egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
+                    };
+
+                    match &mut self.texture_handle {
+                        Some(handle) => {
+                            handle.set(color_image, TextureOptions::LINEAR);
+                        }
+                        None => {
+                            self.texture_handle = Some(
+                                ctx.load_texture("camera_frame", color_image, TextureOptions::LINEAR),
+                            );
+                            eprintln!("Texture created: {}x{}", width, height);
+                        }
                     }
                 }
             }
