@@ -647,18 +647,20 @@ fn bench_single(seconds: f64, decoder: Decoder) -> String {
     let cpu0 = process_cpu_seconds();
     let start = Instant::now();
     let mut frames: u64 = 0;
-    let mut decode_ms_sum: f64 = 0.0;
+    let mut frame_ms_sum: f64 = 0.0;
 
     while start.elapsed().as_secs_f64() < seconds {
+        let t_frame = Instant::now();
         match cam.next_frame() {
             Ok(frame) => {
                 let (w, h) = (frame.width(), frame.height());
+                // YUYV 帧额外做所选解码器的 YUYV→RGB；非 YUYV（如 MJPEG）已在
+                // next_frame 内完成 RGB 直通解码，这里不重复。
                 if let Some(yuyv) = frame.raw_yuyv() {
-                    let t0 = Instant::now();
                     bench_decode(decoder, &mut gpu, yuyv, w, h);
-                    decode_ms_sum += t0.elapsed().as_secs_f64() * 1000.0;
-                    frames += 1;
                 }
+                frames += 1;
+                frame_ms_sum += t_frame.elapsed().as_secs_f64() * 1000.0;
             }
             Err(e) => {
                 eprintln!("frame error: {e}");
@@ -670,9 +672,9 @@ fn bench_single(seconds: f64, decoder: Decoder) -> String {
     let wall = start.elapsed().as_secs_f64().max(0.001);
     let cpu = (process_cpu_seconds() - cpu0).max(0.0);
     let cpu_pct = cpu / wall * 100.0;
-    let avg = if frames > 0 { decode_ms_sum / frames as f64 } else { 0.0 };
+    let avg = if frames > 0 { frame_ms_sum / frames as f64 } else { 0.0 };
     format!(
-        "{:<12} {:>7.2} {:>6.1}% {:>7} {:>6.1} {:>10.3}ms",
+        "{:<12} {:>7.2}s {:>6.1}% {:>7} {:>6.1} {:>10.3}ms",
         decoder,
         wall,
         cpu_pct,
@@ -694,7 +696,7 @@ fn run_benchmark(seconds: f64, decoder: Option<Decoder>) {
     );
     println!(
         "{:<12} {:>7} {:>7} {:>7} {:>6} {:>12}",
-        "decoder", "wall", "cpu%", "frames", "fps", "avg_decode"
+        "decoder", "wall", "cpu%", "frames", "fps", "avg_frame"
     );
     println!("{}", "-".repeat(58));
     for d in decoders {

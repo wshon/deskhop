@@ -387,8 +387,9 @@ impl CameraCapture {
         self.height = height;
 
         // 相机实际帧格式不一定是 YUYV（如 1080p 常见 MJPEG 压缩帧，体积远小于
-        // width*height*2）。统一转换为 YUYV：YUYV 帧直接抽取，其它格式先由
-        // nokhwa 解码为 RGB 再转 YUYV，从而让自定义解码器始终生效。
+        // width*height*2）。YUYV 帧走自定义解码器；其它格式直接由 nokhwa
+        // 解码为 RGB（RGB 直通最快），此时不适用所选 YUYV 解码器，上层走
+        // Frame::to_vec() 的 RGB 路径。
         if buffer.source_frame_format() == nokhwa::utils::FrameFormat::YUYV {
             let expected_len = width as usize * height as usize * 2;
             let raw = buffer.buffer();
@@ -411,14 +412,11 @@ impl CameraCapture {
             let img = buffer
                 .decode_image::<nokhwa::pixel_format::RgbFormat>()
                 .map_err(|e| CameraError::FrameError(e.to_string()))?;
-            let w = img.width();
-            let h = img.height();
-            let rgb = img.to_vec();
             Ok(Frame {
-                data: Vec::new(),
-                width: w,
-                height: h,
-                raw_yuyv: Some(rgb_to_yuyv(&rgb, w, h)),
+                data: img.to_vec(),
+                width: img.width(),
+                height: img.height(),
+                raw_yuyv: None,
             })
         }
     }
@@ -428,45 +426,6 @@ impl Drop for CameraCapture {
     fn drop(&mut self) {
         let _ = self.camera.stop_stream();
     }
-}
-
-/// 把 RGB 数据（BT.601）转换为 YUYV 4:2:2。
-/// 每个宏像素（2 个像素）为 [Y0, U, Y1, V]，U/V 由两像素共享，
-/// 取两像素的平均值作为色度，与解码端"共享同一色度"的约定一致。
-/// 用于把相机交付的非 YUYV 帧（如 MJPEG）统一为 YUYV，使自定义解码器
-/// （Scalar/SIMD/GPU）无论相机格式如何都能生效。
-fn rgb_to_yuyv(rgb: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let mut yuyv = Vec::with_capacity((width as usize * height as usize) * 2);
-    for y in 0..height {
-        for x in (0..width).step_by(2) {
-            let x1 = (x + 1).min(width - 1);
-            let i0 = (y * width + x) as usize * 3;
-            let i1 = (y * width + x1) as usize * 3;
-            let r0 = rgb[i0] as f32;
-            let g0 = rgb[i0 + 1] as f32;
-            let b0 = rgb[i0 + 2] as f32;
-            let r1 = rgb[i1] as f32;
-            let g1 = rgb[i1 + 1] as f32;
-            let b1 = rgb[i1 + 2] as f32;
-
-            let y0 = (0.299 * r0 + 0.587 * g0 + 0.114 * b0).round().clamp(0.0, 255.0) as u8;
-            let y1 = (0.299 * r1 + 0.587 * g1 + 0.114 * b1).round().clamp(0.0, 255.0) as u8;
-            let u = (-0.169 * (r0 + r1) * 0.5 - 0.331 * (g0 + g1) * 0.5 + 0.5 * (b0 + b1) * 0.5
-                + 128.0)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            let v = (0.5 * (r0 + r1) * 0.5 - 0.419 * (g0 + g1) * 0.5 - 0.081 * (b0 + b1) * 0.5
-                + 128.0)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-
-            yuyv.push(y0);
-            yuyv.push(u);
-            yuyv.push(y1);
-            yuyv.push(v);
-        }
-    }
-    yuyv
 }
 
 pub struct Frame {
@@ -1577,26 +1536,5 @@ mod tests {
         }
         let elapsed = start.elapsed().as_secs_f64() / iters as f64;
         eprintln!("GPU decode 640x480: {:.3} ms/frame", elapsed * 1000.0);
-    }
-
-    /// RGB→YUYV 统一路径的往返一致性：YUYV 经 scalar 解码得到 RGB，再转回
-    /// YUYV 后重新解码，结果应与首次解码一致（用于验证 MJPEG 帧经
-    /// rgb_to_yuyv 转换后自定义解码器仍能正确工作）。
-    #[test]
-    fn test_rgb_to_yuyv_roundtrip() {
-        let width = 32usize;
-        let height = 8usize;
-        let yuyv_orig = make_stripe_yuyv(width, height, 4);
-
-        let mut rgb = vec![0u8; width * height * 3];
-        decode_yuyv_to_rgb_scalar(&yuyv_orig, &mut rgb, width, height);
-
-        let yuyv_re = rgb_to_yuyv(&rgb, width as u32, height as u32);
-        assert_eq!(yuyv_re.len(), width * height * 2);
-
-        let mut rgb_re = vec![0u8; width * height * 3];
-        decode_yuyv_to_rgb_scalar(&yuyv_re, &mut rgb_re, width, height);
-
-        assert_eq!(rgb, rgb_re, "RGB->YUYV->RGB roundtrip mismatch");
     }
 }
