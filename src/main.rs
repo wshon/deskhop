@@ -674,7 +674,7 @@ fn bench_single(seconds: f64, decoder: Decoder) -> String {
     let cpu_pct = cpu / wall * 100.0;
     let avg = if frames > 0 { frame_ms_sum / frames as f64 } else { 0.0 };
     format!(
-        "{:<12} {:>7.2}s {:>6.1}% {:>7} {:>6.1} {:>10.3}ms",
+        "{:<12} {:>10.2} {:>9.1} {:>8} {:>8.1} {:>14.3}",
         decoder,
         wall,
         cpu_pct,
@@ -695,10 +695,10 @@ fn run_benchmark(seconds: f64, decoder: Option<Decoder>) {
         seconds
     );
     println!(
-        "{:<12} {:>7} {:>7} {:>7} {:>6} {:>12}",
-        "decoder", "wall", "cpu%", "frames", "fps", "avg_frame"
+        "{:<12} {:>10} {:>9} {:>8} {:>8} {:>14}",
+        "decoder", "wall(s)", "cpu(%)", "frames", "fps", "avg_frame(ms)"
     );
-    println!("{}", "-".repeat(58));
+    println!("{}", "-".repeat(66));
     for d in decoders {
         println!("{}", bench_single(seconds, d));
     }
