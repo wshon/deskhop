@@ -7,7 +7,6 @@ use thiserror::Error;
 use nokhwa::utils::{CameraIndex, RequestedFormat};
 use nokhwa::Camera;
 use wgpu::*;
-use eframe::egui_wgpu::RenderState;
 
 #[derive(Debug, Error)]
 pub enum CameraError {
@@ -546,44 +545,33 @@ impl SharedSwapBuffer {
 }
 
 pub struct TimestampedFrame {
-    pub frame: Arc<Frame>,
+    pub color_image: egui::ColorImage,
     pub width: u32,
     pub height: u32,
     pub capture_time: Instant,
-    pub avx2_available: bool,
 }
 
-/// 按运行时选择的解码器把 YUYV 帧解码为 egui::ColorImage。
-/// - Gpu：需要 eframe wgpu RenderState 才能创建 GpuDecoder（复用传入的
-///   缓存实例，避免每帧重建），失败时回退到 scalar；
+/// 在采集线程按运行时选择的解码器把 YUYV 帧解码为 egui::ColorImage。
+/// - Gpu：使用传入的 GpuDecoder（由 UI 线程持有并初始化，采集线程加锁调用），
+///   失败时回退到 scalar；
 /// - Scalar：参考实现（BT.601 整数公式）；
 /// - Simd：AVX2 8 像素/次版本（avx2=false 时回退 scalar）；
 /// - Nokhwa：当前也走 scalar 路径（测试中用于与 nokhwa 库输出比对）。
-pub fn decode_yuyv_to_image(
+pub fn decode_yuyv_color_image(
     yuyv: &[u8],
     width: u32,
     height: u32,
     decoder: Decoder,
     gpu_decoder: &mut Option<GpuDecoder>,
-    render_state: Option<&RenderState>,
     avx2: bool,
 ) -> egui::ColorImage {
     match decoder {
         Decoder::Gpu => {
-            if let Some(rs) = render_state {
-                if gpu_decoder.is_none() {
-                    *gpu_decoder = Some(GpuDecoder::new(
-                        rs.device.clone(),
-                        rs.queue.clone(),
-                        rs.target_format,
-                    ));
+            if let Some(dec) = gpu_decoder.as_mut() {
+                if let Ok(img) = dec.decode(yuyv, width, height) {
+                    return img;
                 }
-                if let Some(dec) = gpu_decoder.as_mut() {
-                    if let Ok(img) = dec.decode(yuyv, width, height) {
-                        return img;
-                    }
-                    eprintln!("GPU decode failed, falling back to scalar");
-                }
+                eprintln!("GPU decode failed, falling back to scalar");
             }
             let mut rgb = vec![0u8; width as usize * height as usize * 3];
             decode_yuyv_to_rgb_scalar(yuyv, &mut rgb, width as usize, height as usize);

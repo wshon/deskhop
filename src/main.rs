@@ -10,7 +10,7 @@ use nokhwa::utils::{CameraIndex, RequestedFormat};
 
 mod camera;
 use camera::{
-    decode_yuyv_to_image, decode_yuyv_to_rgb_scalar, decode_yuyv_to_rgb_simd, CameraCapture,
+    decode_yuyv_color_image, decode_yuyv_to_rgb_scalar, decode_yuyv_to_rgb_simd, CameraCapture,
     Decoder, GpuDecoder, SharedInterFrameInterval, SharedSwapBuffer, TimestampedFrame,
 };
 
@@ -26,7 +26,7 @@ struct DeskHopMirrorApp {
     texture_handle: Option<egui::TextureHandle>,
     decoder: Decoder,
     prev_decoder: Decoder,
-    gpu_decoder: std::sync::Mutex<Option<GpuDecoder>>,
+    gpu_decoder: Arc<std::sync::Mutex<Option<GpuDecoder>>>,
     camera_list: Vec<(String, CameraIndex)>,
     selected_camera: usize,
     paused: bool,
@@ -179,7 +179,7 @@ impl DeskHopMirrorApp {
             texture_handle: None,
             decoder: Decoder::Scalar,
             prev_decoder: Decoder::Scalar,
-            gpu_decoder: std::sync::Mutex::new(None),
+            gpu_decoder: Arc::new(std::sync::Mutex::new(None)),
             camera_list,
             selected_camera: 0,
             paused: false,
@@ -192,7 +192,7 @@ impl DeskHopMirrorApp {
         }
     }
 
-    fn start_camera(&mut self) {
+    fn start_camera(&mut self, ctx: &egui::Context) {
         if self.camera_running.load(Ordering::SeqCst) {
             return;
         }
@@ -203,6 +203,8 @@ impl DeskHopMirrorApp {
         let frame_timing = self.frame_timing.clone();
         let inter_frame_interval = self.inter_frame_interval.clone();
         let decoder = self.decoder;
+        let egui_ctx = ctx.clone();
+        let gpu_decoder = self.gpu_decoder.clone();
         let index = self
             .camera_list
             .get(self.selected_camera)
@@ -228,6 +230,7 @@ impl DeskHopMirrorApp {
             running.store(true, Ordering::SeqCst);
 
             let mut frame_count = 0u32;
+            let avx2 = cam.avx2_available();
 
             while running.load(Ordering::SeqCst) {
                 let t0 = Instant::now();
@@ -236,6 +239,24 @@ impl DeskHopMirrorApp {
                         camera_fps.tick();
                         inter_frame_interval.tick();
                         frame_count += 1;
+
+                        let width = frame.width();
+                        let height = frame.height();
+
+                        // 在采集线程完成 YUYV→RGB 解码，UI 线程只负责上传纹理。
+                        let color_image = if let Some(yuyv) = frame.raw_yuyv() {
+                            let mut gpu = gpu_decoder.lock().unwrap();
+                            decode_yuyv_color_image(
+                                yuyv, width, height, decoder, &mut gpu, avx2,
+                            )
+                        } else {
+                            let rgb = frame.to_vec();
+                            egui::ColorImage::from_rgb(
+                                [width as usize, height as usize],
+                                &rgb,
+                            )
+                        };
+
                         frame_timing.record(FrameTiming {
                             format: if frame.raw_yuyv().is_some() {
                                 "YUYV".to_string()
@@ -246,17 +267,16 @@ impl DeskHopMirrorApp {
                             frame_count: frame_count as u64,
                         });
 
-                        let width = frame.width();
-                        let height = frame.height();
                         let timestamped = TimestampedFrame {
-                            frame: Arc::new(frame),
+                            color_image,
                             width,
                             height,
                             capture_time: Instant::now(),
-                            avx2_available: cam.avx2_available(),
                         };
 
                         buffer.write(Arc::new(timestamped));
+                        // 事件驱动：写新帧后唤醒 UI 线程重绘，避免 UI 空转。
+                        egui_ctx.request_repaint();
                     }
                     Err(e) => {
                         eprintln!("Camera frame error: {e}");
@@ -283,12 +303,12 @@ impl DeskHopMirrorApp {
     }
 
     /// 摄像头已由工具栏 ComboBox 更新：若正在运行则停止并重启流。
-    fn restart_for_camera(&mut self) {
+    fn restart_for_camera(&mut self, ctx: &egui::Context) {
         let was_running = self.camera_running.load(Ordering::SeqCst);
         self.stop_camera_thread();
         self.paused = false;
         if was_running {
-            self.start_camera();
+            self.start_camera(ctx);
         }
     }
 
@@ -316,13 +336,13 @@ impl DeskHopMirrorApp {
                     if self.paused {
                         // 恢复：重新启动采集线程
                         self.paused = false;
-                        self.start_camera();
+                        self.start_camera(ctx);
                     } else if running {
                         // 暂停：停止相机线程（真正停止捕获），保留最后一帧
                         self.paused = true;
                         self.stop_camera_thread();
                     } else {
-                        self.start_camera();
+                        self.start_camera(ctx);
                     }
                 }
 
@@ -376,7 +396,7 @@ impl DeskHopMirrorApp {
 
         // ComboBox 直接修改了 selected_camera，在面板闭包结束后统一处理切换。
         if self.selected_camera != old_camera {
-            self.restart_for_camera();
+            self.restart_for_camera(ctx);
         }
     }
 
@@ -472,11 +492,8 @@ impl DeskHopMirrorApp {
 
 impl eframe::App for DeskHopMirrorApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        self.draw_toolbar(ctx);
-
-        let running = self.camera_running.load(Ordering::SeqCst);
-
-        // GPU 解码器需要 wgpu render state，切到 Gpu 时初始化一次。
+        // GPU 解码器需要 wgpu render state，且必须在 UI 线程创建。这里先初始化，
+        // 再处理相机启动，确保采集线程在需要时能拿到已就绪的 GpuDecoder。
         if self.decoder == Decoder::Gpu {
             if let Some(render_state) = frame.wgpu_render_state() {
                 let mut gpu_opt = self.gpu_decoder.lock().unwrap();
@@ -490,9 +507,13 @@ impl eframe::App for DeskHopMirrorApp {
             }
         }
 
+        self.draw_toolbar(ctx);
+
+        let running = self.camera_running.load(Ordering::SeqCst);
+
         // 仅在运行且未暂停时消费新帧并刷新画面（暂停即冻结最后一帧）。
-        // 用 capture_time 去重：UI 重绘频率可能高于相机帧率，相同帧不重复
-        // 解码/上传，避免浪费 CPU。
+        // 解码已在采集线程完成，UI 只做纹理上传。用 capture_time 去重：
+        // UI 重绘频率可能高于相机帧率，相同帧不重复上传。
         if running && !self.paused {
             if let Some(timestamped) = self.frame_buffer.read() {
                 if self.last_frame_capture != Some(timestamped.capture_time) {
@@ -505,29 +526,15 @@ impl eframe::App for DeskHopMirrorApp {
                     self.last_latency_ms =
                         Instant::now().duration_since(timestamped.capture_time).as_secs_f32() * 1000.0;
 
-                    let color_image = if let Some(yuyv) = timestamped.frame.raw_yuyv() {
-                        let mut gpu_opt = self.gpu_decoder.lock().unwrap();
-                        decode_yuyv_to_image(
-                            yuyv,
-                            width,
-                            height,
-                            self.decoder,
-                            &mut gpu_opt,
-                            frame.wgpu_render_state(),
-                            timestamped.avx2_available,
-                        )
-                    } else {
-                        let rgb = timestamped.frame.to_vec();
-                        egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
-                    };
+                    let color_image = &timestamped.color_image;
 
                     match &mut self.texture_handle {
                         Some(handle) => {
-                            handle.set(color_image, TextureOptions::LINEAR);
+                            handle.set(color_image.clone(), TextureOptions::LINEAR);
                         }
                         None => {
                             self.texture_handle = Some(
-                                ctx.load_texture("camera_frame", color_image, TextureOptions::LINEAR),
+                                ctx.load_texture("camera_frame", color_image.clone(), TextureOptions::LINEAR),
                             );
                             eprintln!("Texture created: {}x{}", width, height);
                         }
@@ -537,10 +544,6 @@ impl eframe::App for DeskHopMirrorApp {
         }
 
         self.draw_canvas(ctx);
-
-        if running && !self.paused {
-            ctx.request_repaint();
-        }
     }
 }
 
