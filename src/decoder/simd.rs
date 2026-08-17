@@ -1,6 +1,3 @@
-#[cfg(not(target_arch = "x86_64"))]
-use super::scalar::decode_yuyv_to_color32_scalar;
-
 #[inline]
 pub fn decode_yuyv_to_color32_simd(
     src: &[u8],
@@ -19,7 +16,10 @@ pub fn decode_yuyv_to_color32_simd(
     }
 
     #[cfg(not(target_arch = "x86_64"))]
-    decode_yuyv_to_color32_scalar(src, pixels, width, height);
+    {
+        let _ = (src, pixels, width, height);
+        panic!("SIMD 解码器仅支持 x86_64 架构");
+    }
 }
 
 /// AVX2 解码：每迭代 16 字节 YUYV（4 个宏像素 = 8 个像素），直接输出 8 个 Color32。
