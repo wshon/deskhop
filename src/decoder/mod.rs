@@ -121,32 +121,21 @@ impl FrameDecoder {
                 DecodeResult::Pixels(pixels)
             }
             Decoder::Gpu => {
-                if let Some(ref mut gpu_dec) = self.gpu {
-                    match gpu_dec.decode(yuyv, width, height) {
-                        Ok(result) => {
-                            if let Some(px) = result.pixels {
-                                DecodeResult::Pixels(px)
-                            } else if let Some(idx) = result.texture_index {
-                                DecodeResult::GpuTexture {
-                                    texture_index: idx,
-                                    resized: result.resized,
-                                }
-                            } else {
-                                let mut pixels = vec![egui::Color32::BLACK; n];
-                                decode_yuyv_to_color32_scalar(yuyv, &mut pixels, w, h);
-                                DecodeResult::Pixels(pixels)
+                let gpu_dec = self.gpu.as_mut().expect("GPU decoder未初始化，请先调用 init_gpu()");
+                match gpu_dec.decode(yuyv, width, height) {
+                    Ok(result) => {
+                        if let Some(px) = result.pixels {
+                            DecodeResult::Pixels(px)
+                        } else if let Some(idx) = result.texture_index {
+                            DecodeResult::GpuTexture {
+                                texture_index: idx,
+                                resized: result.resized,
                             }
-                        }
-                        Err(_) => {
-                            let mut pixels = vec![egui::Color32::BLACK; n];
-                            decode_yuyv_to_color32_scalar(yuyv, &mut pixels, w, h);
-                            DecodeResult::Pixels(pixels)
+                        } else {
+                            DecodeResult::Pixels(vec![egui::Color32::BLACK; n])
                         }
                     }
-                } else {
-                    let mut pixels = vec![egui::Color32::BLACK; n];
-                    decode_yuyv_to_color32_scalar(yuyv, &mut pixels, w, h);
-                    DecodeResult::Pixels(pixels)
+                    Err(_) => DecodeResult::Pixels(vec![egui::Color32::BLACK; n]),
                 }
             }
         }
