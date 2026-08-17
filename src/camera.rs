@@ -25,6 +25,26 @@ pub enum Decoder {
     Gpu,
 }
 
+impl Decoder {
+    pub fn to_u8(self) -> u8 {
+        match self {
+            Self::Nokhwa => 0,
+            Self::Scalar => 1,
+            Self::Simd => 2,
+            Self::Gpu => 3,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Nokhwa,
+            1 => Self::Scalar,
+            2 => Self::Simd,
+            _ => Self::Gpu,
+        }
+    }
+}
+
 impl std::fmt::Display for Decoder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

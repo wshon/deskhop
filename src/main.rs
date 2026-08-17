@@ -1,7 +1,7 @@
 ﻿#![warn(clippy::all)]
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::time::Instant;
 
 use eframe::egui::{self, TextureOptions, Vec2};
@@ -28,6 +28,7 @@ struct DeskHopMirrorApp {
     texture_handle: Option<egui::TextureHandle>,
     decoder: Decoder,
     prev_decoder: Decoder,
+    decoder_shared: Arc<AtomicU8>,
     gpu_decoder: Arc<std::sync::Mutex<Option<GpuDecoder>>>,
     camera_list: Vec<(String, CameraIndex)>,
     selected_camera: usize,
@@ -184,6 +185,7 @@ impl DeskHopMirrorApp {
             texture_handle: None,
             decoder: Decoder::Scalar,
             prev_decoder: Decoder::Scalar,
+            decoder_shared: Arc::new(AtomicU8::new(Decoder::Scalar.to_u8())),
             gpu_decoder: Arc::new(std::sync::Mutex::new(None)),
             camera_list,
             selected_camera: 0,
@@ -210,7 +212,7 @@ impl DeskHopMirrorApp {
         let camera_fps = self.camera_fps.clone();
         let frame_timing = self.frame_timing.clone();
         let inter_frame_interval = self.inter_frame_interval.clone();
-        let decoder = self.decoder;
+        let decoder_shared = self.decoder_shared.clone();
         let egui_ctx = ctx.clone();
         let gpu_decoder = self.gpu_decoder.clone();
         let index = self
@@ -220,6 +222,7 @@ impl DeskHopMirrorApp {
             .unwrap_or_default();
 
         let handle = std::thread::spawn(move || {
+            let decoder = Decoder::from_u8(decoder_shared.load(Ordering::Relaxed));
             let mut cam = match CameraCapture::new(
                 index,
                 RequestedFormat::new::<RgbFormat>(
@@ -253,6 +256,7 @@ impl DeskHopMirrorApp {
 
                         // 在采集线程完成 YUYV→RGB 解码，UI 线程只负责上传纹理。
                         let color_image = if let Some(yuyv) = frame.raw_yuyv() {
+                            let decoder = Decoder::from_u8(decoder_shared.load(Ordering::Relaxed));
                             let mut gpu = gpu_decoder.lock().unwrap();
                             decode_yuyv_color_image(
                                 yuyv, width, height, decoder, &mut gpu, avx2,
@@ -331,6 +335,7 @@ impl DeskHopMirrorApp {
         // 解码器切换后强制用新解码器重解当前帧（立即生效，无需等新帧）。
         if self.decoder != self.prev_decoder {
             self.prev_decoder = self.decoder;
+            self.decoder_shared.store(self.decoder.to_u8(), Ordering::Relaxed);
             self.last_frame_capture = None;
         }
                 let label = if self.paused {
