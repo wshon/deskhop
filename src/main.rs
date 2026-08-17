@@ -11,7 +11,7 @@ use nokhwa::utils::{CameraIndex, RequestedFormat};
 mod camera;
 mod utilization;
 use camera::{
-    decode_yuyv_to_rgb_scalar, decode_yuyv_to_rgb_simd, CameraCapture,
+    decode_yuyv_to_color32_scalar, decode_yuyv_to_color32_simd, CameraCapture,
     Decoder, GpuDecoder, SharedInterFrameInterval, SharedSwapBuffer, TimestampedFrame,
 };
 use utilization::UtilizationSampler;
@@ -107,7 +107,7 @@ impl CameraFpsCounter {
 /// 记录相机线程每帧的解码数据（原运行时日志打印的内容），供 HUD 展示。
 #[derive(Clone, Default)]
 struct FrameTiming {
-    format: String,
+    format: &'static str,
     decode_ms: f32,
     frame_count: u64,
 }
@@ -269,11 +269,7 @@ impl DeskHopMirrorApp {
                         };
 
                         frame_timing.record(FrameTiming {
-                            format: if frame.raw_yuyv().is_some() {
-                                "YUYV".to_string()
-                            } else {
-                                "RGB".to_string()
-                            },
+                            format: if !frame.raw_yuyv().is_empty() { "YUYV" } else { "RGB" },
                             decode_ms: t0.elapsed().as_secs_f32() * 1000.0,
                             frame_count: frame_count as u64,
                         });
@@ -622,19 +618,17 @@ fn bench_decode(
             }
         }
         Decoder::Simd => {
-            let mut rgb = vec![0u8; width as usize * height as usize * 3];
-            decode_yuyv_to_rgb_simd(
+            let mut pixels = vec![egui::Color32::BLACK; (width * height) as usize];
+            decode_yuyv_to_color32_simd(
                 yuyv,
-                &mut rgb,
+                &mut pixels,
                 width as usize,
                 height as usize,
-                is_x86_feature_detected!("avx2"),
             );
         }
-        // Nokhwa 与 Scalar 走同一标量路径（与 GUI 行为一致）。
         Decoder::Nokhwa | Decoder::Scalar => {
-            let mut rgb = vec![0u8; width as usize * height as usize * 3];
-            decode_yuyv_to_rgb_scalar(yuyv, &mut rgb, width as usize, height as usize);
+            let mut pixels = vec![egui::Color32::BLACK; (width * height) as usize];
+            decode_yuyv_to_color32_scalar(yuyv, &mut pixels, width as usize, height as usize);
         }
     }
 }
@@ -686,7 +680,7 @@ fn bench_single(seconds: f64, decoder: Decoder, res: Option<(u32, u32)>) -> Stri
                 let (w, h) = (frame.width(), frame.height());
                 // YUYV 帧额外做所选解码器的 YUYV→RGB；非 YUYV（如 MJPEG）已在
                 // next_frame 内完成 RGB 直通解码，这里不重复。
-                if let Some(yuyv) = frame.raw_yuyv() {
+                if let Some(yuyv) = Some(frame.raw_yuyv()).filter(|r| !r.is_empty()) {
                     bench_decode(decoder, &mut gpu, yuyv, w, h);
                 }
                 frames += 1;

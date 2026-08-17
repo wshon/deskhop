@@ -54,33 +54,31 @@ impl std::fmt::Display for Decoder {
     }
 }
 
-/// 标量 YUYV → RGB 解码（BT.601 有限范围），作为其它实现的参考基准。
+/// 标量 YUYV → Color32 直接解码（BT.601 有限范围），跳过中间 RGB 缓冲。
 ///
 /// 数据布局：YUYV 为 4:2:2 采样，每 4 字节组成一个宏像素覆盖 2 个像素，
-/// 格式为 `[Y0, U, Y1, V]`：两个 Y 各属于一个像素，U/V 由两个像素共享
-/// （色度取自宏像素内同一位置）。
+/// 格式为 `[Y0, U, Y1, V]`：两个 Y 各属于一个像素，U/V 由两个像素共享。
 ///
 /// 转换公式（BT.601 有限范围，整数实现，系数缩放到 /256）：
 ///   R = ((Y - 16) * 298 + (V - 128) * 409 + 128) >> 8
 ///   G = ((Y - 16) * 298 - (U - 128) * 100 - (V - 128) * 208 + 128) >> 8
 ///   B = ((Y - 16) * 298 + (U - 128) * 516 + 128) >> 8
-/// 其中 `(Y-16)*298` 记作 c298，`(U-128)` 记作 d，`(V-128)` 记作 e；
-/// 结果右移 8 位等价于 /256 后截断，最后 clamp 到 [0,255]。
 #[inline]
-pub fn decode_yuyv_to_rgb_scalar(src: &[u8], dst: &mut [u8], width: usize, height: usize) {
+pub fn decode_yuyv_to_color32_scalar(
+    src: &[u8],
+    pixels: &mut [egui::Color32],
+    width: usize,
+    height: usize,
+) {
     let pixel_count = width * height;
-    if dst.len() < pixel_count * 3 {
+    if pixels.len() < pixel_count {
         return;
     }
 
     let mut src_idx = 0;
     let mut dst_idx = 0;
-    let total_bytes = pixel_count * 3;
 
-    // 主循环：每 8 字节（2 个宏像素 = 4 个像素）解出 12 字节 RGB。
-    // 4 像素完全展开，且 d/e 依赖像素对共用的 U/V，只算一次即可复用，
-    // 每对只需 2 次 c298 乘法（Y0/Y1）+ 4 次 d/e 乘法。
-    while dst_idx + 12 <= total_bytes && src_idx + 8 <= src.len() {
+    while dst_idx + 4 <= pixel_count && src_idx + 8 <= src.len() {
         let y0 = src[src_idx] as i32;
         let u = src[src_idx + 1] as i32;
         let y1 = src[src_idx + 2] as i32;
@@ -100,30 +98,32 @@ pub fn decode_yuyv_to_rgb_scalar(src: &[u8], dst: &mut [u8], width: usize, heigh
         let e2 = v2 - 128;
         let c298_3 = (y3 - 16) * 298;
 
-        dst[dst_idx] = ((c298_0 + 409 * e0 + 128) >> 8).clamp(0, 255) as u8;
-        dst[dst_idx + 1] = ((c298_0 - 100 * d0 - 208 * e0 + 128) >> 8).clamp(0, 255) as u8;
-        dst[dst_idx + 2] = ((c298_0 + 516 * d0 + 128) >> 8).clamp(0, 255) as u8;
-        dst_idx += 3;
+        let r0 = ((c298_0 + 409 * e0 + 128) >> 8).clamp(0, 255) as u32;
+        let g0 = ((c298_0 - 100 * d0 - 208 * e0 + 128) >> 8).clamp(0, 255) as u32;
+        let b0 = ((c298_0 + 516 * d0 + 128) >> 8).clamp(0, 255) as u32;
+        pixels[dst_idx] = egui::Color32::from_rgba_premultiplied(r0 as u8, g0 as u8, b0 as u8, 255);
+        dst_idx += 1;
 
-        dst[dst_idx] = ((c298_1 + 409 * e0 + 128) >> 8).clamp(0, 255) as u8;
-        dst[dst_idx + 1] = ((c298_1 - 100 * d0 - 208 * e0 + 128) >> 8).clamp(0, 255) as u8;
-        dst[dst_idx + 2] = ((c298_1 + 516 * d0 + 128) >> 8).clamp(0, 255) as u8;
-        dst_idx += 3;
+        let r1 = ((c298_1 + 409 * e0 + 128) >> 8).clamp(0, 255) as u32;
+        let g1 = ((c298_1 - 100 * d0 - 208 * e0 + 128) >> 8).clamp(0, 255) as u32;
+        let b1 = ((c298_1 + 516 * d0 + 128) >> 8).clamp(0, 255) as u32;
+        pixels[dst_idx] = egui::Color32::from_rgba_premultiplied(r1 as u8, g1 as u8, b1 as u8, 255);
+        dst_idx += 1;
 
-        dst[dst_idx] = ((c298_2 + 409 * e2 + 128) >> 8).clamp(0, 255) as u8;
-        dst[dst_idx + 1] = ((c298_2 - 100 * d2 - 208 * e2 + 128) >> 8).clamp(0, 255) as u8;
-        dst[dst_idx + 2] = ((c298_2 + 516 * d2 + 128) >> 8).clamp(0, 255) as u8;
-        dst_idx += 3;
+        let r2 = ((c298_2 + 409 * e2 + 128) >> 8).clamp(0, 255) as u32;
+        let g2 = ((c298_2 - 100 * d2 - 208 * e2 + 128) >> 8).clamp(0, 255) as u32;
+        let b2 = ((c298_2 + 516 * d2 + 128) >> 8).clamp(0, 255) as u32;
+        pixels[dst_idx] = egui::Color32::from_rgba_premultiplied(r2 as u8, g2 as u8, b2 as u8, 255);
+        dst_idx += 1;
 
-        dst[dst_idx] = ((c298_3 + 409 * e2 + 128) >> 8).clamp(0, 255) as u8;
-        dst[dst_idx + 1] = ((c298_3 - 100 * d2 - 208 * e2 + 128) >> 8).clamp(0, 255) as u8;
-        dst[dst_idx + 2] = ((c298_3 + 516 * d2 + 128) >> 8).clamp(0, 255) as u8;
-        dst_idx += 3;
+        let r3 = ((c298_3 + 409 * e2 + 128) >> 8).clamp(0, 255) as u32;
+        let g3 = ((c298_3 - 100 * d2 - 208 * e2 + 128) >> 8).clamp(0, 255) as u32;
+        let b3 = ((c298_3 + 516 * d2 + 128) >> 8).clamp(0, 255) as u32;
+        pixels[dst_idx] = egui::Color32::from_rgba_premultiplied(r3 as u8, g3 as u8, b3 as u8, 255);
+        dst_idx += 1;
     }
 
-    // 尾部循环：处理剩余不足 4 个像素（如宽度非 4 倍数）。每 4 字节解 2 像素，
-    // 若只剩 1 像素（奇数宽度）则写出第一个像素后提前退出。
-    while dst_idx < total_bytes && src_idx + 4 <= src.len() {
+    while dst_idx < pixel_count && src_idx + 4 <= src.len() {
         let y0 = src[src_idx] as i32;
         let u = src[src_idx + 1] as i32;
         let y1 = src[src_idx + 2] as i32;
@@ -134,66 +134,57 @@ pub fn decode_yuyv_to_rgb_scalar(src: &[u8], dst: &mut [u8], width: usize, heigh
         let d = u - 128;
         let e = v - 128;
 
-        dst[dst_idx] = ((c298 + 409 * e + 128) >> 8).clamp(0, 255) as u8;
-        dst[dst_idx + 1] = ((c298 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
-        dst[dst_idx + 2] = ((c298 + 516 * d + 128) >> 8).clamp(0, 255) as u8;
-        dst_idx += 3;
+        let r = ((c298 + 409 * e + 128) >> 8).clamp(0, 255) as u32;
+        let g = ((c298 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u32;
+        let b = ((c298 + 516 * d + 128) >> 8).clamp(0, 255) as u32;
+        pixels[dst_idx] = egui::Color32::from_rgba_premultiplied(r as u8, g as u8, b as u8, 255);
+        dst_idx += 1;
 
-        if dst_idx >= total_bytes {
+        if dst_idx >= pixel_count {
             break;
         }
 
         let c2982 = (y1 - 16) * 298;
-
-        dst[dst_idx] = ((c2982 + 409 * e + 128) >> 8).clamp(0, 255) as u8;
-        dst[dst_idx + 1] = ((c2982 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
-        dst[dst_idx + 2] = ((c2982 + 516 * d + 128) >> 8).clamp(0, 255) as u8;
-        dst_idx += 3;
+        let r2 = ((c2982 + 409 * e + 128) >> 8).clamp(0, 255) as u32;
+        let g2 = ((c2982 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u32;
+        let b2 = ((c2982 + 516 * d + 128) >> 8).clamp(0, 255) as u32;
+        pixels[dst_idx] = egui::Color32::from_rgba_premultiplied(r2 as u8, g2 as u8, b2 as u8, 255);
+        dst_idx += 1;
     }
 }
 
 #[inline]
-pub fn decode_yuyv_to_rgb_simd(src: &[u8], dst: &mut [u8], width: usize, height: usize, avx2: bool) {
+pub fn decode_yuyv_to_color32_simd(
+    src: &[u8],
+    pixels: &mut [egui::Color32],
+    width: usize,
+    height: usize,
+) {
     let pixel_count = width * height;
-    if dst.len() < pixel_count * 3 {
+    if pixels.len() < pixel_count {
         return;
     }
 
-    if avx2 {
-        unsafe { decode_yuyv_to_rgb_avx2(src, dst, width, height) };
-        return;
-    }
-
-    decode_yuyv_to_rgb_scalar(src, dst, width, height);
+    unsafe { decode_yuyv_to_color32_avx2(src, pixels, width, height) };
 }
 
-/// AVX2 解码：每迭代 16 字节 YUYV（4 个宏像素 = 8 个像素），输出 24 字节 RGB。
-///
-/// 思路（与 scalar 公式逐位一致，只是并行化）：
-/// 1. 一次 `_mm_loadu_si128` 读入 16 字节；
-/// 2. 用 `_mm_shuffle_epi8` 抽出 8 个 Y（字节 0,2,4,6,8,10,12,14）、
-///    4 个 U（1,5,9,13）和 4 个 V（3,7,11,15）。注意 `_mm_set_epi8` 的实参
-///    顺序是 byte15..byte0，因此掩码要反向书写；
-/// 3. `_mm256_cvtepu8_epi32` 把 8 个 Y 零扩展为 8 个 32 位 lane；
-///    U/V 只有 4 个值，先扩展成 4 个 dword，再用
-///    `_mm256_permutevar8x32_epi32`（索引 0,0,1,1,2,2,3,3）广播成
-///    [U0,U0,U2,U2,U4,U4,U6,U6]，使相邻像素共享同一色度；
-/// 4. 全部用 32 位算术（`_mm256_mullo_epi32`/`_mm256_srai_epi32`）——与
-///    scalar 的 i32 一致，避免 (Y-16)*298 等中间量在 16 位下溢出；
-/// 5. `_mm256_max/min_epi32` 裁剪到 [0,255]；
-/// 6. 拆成两个 128 位半区，`_mm_shuffle_epi8` 取每个 dword 的低字节，
-///    经 `store_rgb4` 交错写回 R,G,B。
+/// AVX2 解码：每迭代 16 字节 YUYV（4 个宏像素 = 8 个像素），直接输出 8 个 Color32。
+/// 使用 256-bit AVX2 做 YUV→RGB 算术（8 像素并行），然后拆成两个 128-bit 半区，
+/// 每个半区 4 像素用标量方式打包 RGBA 写入。
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, height: usize) {
+unsafe fn decode_yuyv_to_color32_avx2(
+    src: &[u8],
+    pixels: &mut [egui::Color32],
+    width: usize,
+    height: usize,
+) {
     use std::arch::x86_64::*;
 
     let pixel_count = width * height;
-    let total_rgb_bytes = pixel_count * 3;
     let mut src_idx = 0;
     let mut dst_idx = 0;
 
-    // 抽出 Y/U/V 的字节选择掩码（见函数上方说明）。-128(0x80) 表示该字节置 0。
     let y_shuf = _mm_set_epi8(
         -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
         14i8, 12i8, 10i8, 8i8, 6i8, 4i8, 2i8, 0i8,
@@ -206,12 +197,6 @@ unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, heig
         -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
         -128i8, -128i8, -128i8, -128i8, 15i8, 11i8, 7i8, 3i8,
     );
-    // 取 4 个 dword（字节 0,4,8,12）的低字节，得到连续的 R0..R3。
-    let pack_shuf = _mm_set_epi8(
-        -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
-        -128i8, -128i8, -128i8, -128i8, 12i8, 8i8, 4i8, 0i8,
-    );
-    // 把 [U0,U2,U4,U6] 广播成 [U0,U0,U2,U2,U4,U4,U6,U6]。
     let uv_perm = _mm256_setr_epi32(0, 0, 1, 1, 2, 2, 3, 3);
     let c16 = _mm256_set1_epi32(16);
     let c128 = _mm256_set1_epi32(128);
@@ -223,7 +208,7 @@ unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, heig
     let czero = _mm256_setzero_si256();
     let c255 = _mm256_set1_epi32(255);
 
-    while dst_idx + 24 <= total_rgb_bytes && src_idx + 16 <= src.len() {
+    while dst_idx + 8 <= pixel_count && src_idx + 16 <= src.len() {
         let chunk = _mm_loadu_si128(src.as_ptr().add(src_idx) as *const __m128i);
         src_idx += 16;
 
@@ -267,19 +252,48 @@ unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, heig
         let g_c = _mm256_min_epi32(_mm256_max_epi32(g, czero), c255);
         let b_c = _mm256_min_epi32(_mm256_max_epi32(b, czero), c255);
 
-        let r_lo = _mm_shuffle_epi8(_mm256_castsi256_si128(r_c), pack_shuf);
-        let g_lo = _mm_shuffle_epi8(_mm256_castsi256_si128(g_c), pack_shuf);
-        let b_lo = _mm_shuffle_epi8(_mm256_castsi256_si128(b_c), pack_shuf);
-        let r_hi = _mm_shuffle_epi8(_mm256_extracti128_si256(r_c, 1), pack_shuf);
-        let g_hi = _mm_shuffle_epi8(_mm256_extracti128_si256(g_c, 1), pack_shuf);
-        let b_hi = _mm_shuffle_epi8(_mm256_extracti128_si256(b_c, 1), pack_shuf);
+        // 拆成两个 128-bit 半区，每个半区 4 像素用标量方式打包 RGBA
+        let dst_ptr = pixels.as_mut_ptr().add(dst_idx);
 
-        store_rgb4_simd(dst.as_mut_ptr().add(dst_idx), r_lo, g_lo, b_lo);
-        store_rgb4_simd(dst.as_mut_ptr().add(dst_idx + 12), r_hi, g_hi, b_hi);
-        dst_idx += 24;
+        // 低 4 像素
+        let r_lo = _mm256_castsi256_si128(r_c);
+        let g_lo = _mm256_castsi256_si128(g_c);
+        let b_lo = _mm256_castsi256_si128(b_c);
+        *dst_ptr.add(0) = egui::Color32::from_rgba_premultiplied(
+            _mm_extract_epi32(r_lo, 0) as u8, _mm_extract_epi32(g_lo, 0) as u8,
+            _mm_extract_epi32(b_lo, 0) as u8, 255);
+        *dst_ptr.add(1) = egui::Color32::from_rgba_premultiplied(
+            _mm_extract_epi32(r_lo, 1) as u8, _mm_extract_epi32(g_lo, 1) as u8,
+            _mm_extract_epi32(b_lo, 1) as u8, 255);
+        *dst_ptr.add(2) = egui::Color32::from_rgba_premultiplied(
+            _mm_extract_epi32(r_lo, 2) as u8, _mm_extract_epi32(g_lo, 2) as u8,
+            _mm_extract_epi32(b_lo, 2) as u8, 255);
+        *dst_ptr.add(3) = egui::Color32::from_rgba_premultiplied(
+            _mm_extract_epi32(r_lo, 3) as u8, _mm_extract_epi32(g_lo, 3) as u8,
+            _mm_extract_epi32(b_lo, 3) as u8, 255);
+
+        // 高 4 像素
+        let r_hi = _mm256_extracti128_si256(r_c, 1);
+        let g_hi = _mm256_extracti128_si256(g_c, 1);
+        let b_hi = _mm256_extracti128_si256(b_c, 1);
+        *dst_ptr.add(4) = egui::Color32::from_rgba_premultiplied(
+            _mm_extract_epi32(r_hi, 0) as u8, _mm_extract_epi32(g_hi, 0) as u8,
+            _mm_extract_epi32(b_hi, 0) as u8, 255);
+        *dst_ptr.add(5) = egui::Color32::from_rgba_premultiplied(
+            _mm_extract_epi32(r_hi, 1) as u8, _mm_extract_epi32(g_hi, 1) as u8,
+            _mm_extract_epi32(b_hi, 1) as u8, 255);
+        *dst_ptr.add(6) = egui::Color32::from_rgba_premultiplied(
+            _mm_extract_epi32(r_hi, 2) as u8, _mm_extract_epi32(g_hi, 2) as u8,
+            _mm_extract_epi32(b_hi, 2) as u8, 255);
+        *dst_ptr.add(7) = egui::Color32::from_rgba_premultiplied(
+            _mm_extract_epi32(r_hi, 3) as u8, _mm_extract_epi32(g_hi, 3) as u8,
+            _mm_extract_epi32(b_hi, 3) as u8, 255);
+
+        dst_idx += 8;
     }
 
-    while dst_idx < total_rgb_bytes && src_idx + 4 <= src.len() {
+    // 尾部标量处理
+    while dst_idx < pixel_count && src_idx + 4 <= src.len() {
         let y0 = src[src_idx] as i32;
         let u = src[src_idx + 1] as i32;
         let y1 = src[src_idx + 2] as i32;
@@ -290,60 +304,30 @@ unsafe fn decode_yuyv_to_rgb_avx2(src: &[u8], dst: &mut [u8], width: usize, heig
         let d = u - 128;
         let e = v - 128;
 
-        dst[dst_idx] = ((c298 + 409 * e + 128) >> 8).clamp(0, 255) as u8;
-        dst[dst_idx + 1] = ((c298 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
-        dst[dst_idx + 2] = ((c298 + 516 * d + 128) >> 8).clamp(0, 255) as u8;
-        dst_idx += 3;
+        let r = ((c298 + 409 * e + 128) >> 8).clamp(0, 255) as u32;
+        let g = ((c298 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u32;
+        let b = ((c298 + 516 * d + 128) >> 8).clamp(0, 255) as u32;
+        pixels[dst_idx] = egui::Color32::from_rgba_premultiplied(r as u8, g as u8, b as u8, 255);
+        dst_idx += 1;
 
-        if dst_idx >= total_rgb_bytes {
+        if dst_idx >= pixel_count {
             break;
         }
 
         let c2982 = (y1 - 16) * 298;
-
-        dst[dst_idx] = ((c2982 + 409 * e + 128) >> 8).clamp(0, 255) as u8;
-        dst[dst_idx + 1] = ((c2982 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
-        dst[dst_idx + 2] = ((c2982 + 516 * d + 128) >> 8).clamp(0, 255) as u8;
-        dst_idx += 3;
+        let r2 = ((c2982 + 409 * e + 128) >> 8).clamp(0, 255) as u32;
+        let g2 = ((c2982 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u32;
+        let b2 = ((c2982 + 516 * d + 128) >> 8).clamp(0, 255) as u32;
+        pixels[dst_idx] = egui::Color32::from_rgba_premultiplied(r2 as u8, g2 as u8, b2 as u8, 255);
+        dst_idx += 1;
     }
 
-    if dst_idx < total_rgb_bytes {
-        panic!("YUYV decode incomplete: expected {} bytes, got {}", total_rgb_bytes, dst_idx);
+    if dst_idx < pixel_count {
+        panic!(
+            "YUYV decode incomplete: expected {} pixels, got {}",
+            pixel_count, dst_idx
+        );
     }
-}
-
-/// 向量化交错写回 4 个像素的 RGB24（12 字节）。
-/// r/g/b 各含 4 个像素的通道值（字节 0-3）。
-///
-/// 流程：先 `unpacklo(r,g)` 得到 [R0,G0,R1,G1,R2,G2,R3,G3]，再用两个 shuffle
-/// 把 R/G 保留在 0,1,3,4,6,7,9,10 并把 B0..B3 放到 2,5,8,11，OR 后得到
-/// [R0,G0,B0,R1,G1,B1,R2,G2,B2,R3,G3,B3]。最后用 `_mm_maskmoveu_si128` 按掩码
-/// 只写前 12 字节，避免 RGB24（3 字节/像素）与 128 位存储不对齐导致的越界。
-#[inline]
-#[cfg(target_arch = "x86_64")]
-unsafe fn store_rgb4_simd(
-    dst: *mut u8,
-    r: std::arch::x86_64::__m128i,
-    g: std::arch::x86_64::__m128i,
-    b: std::arch::x86_64::__m128i,
-) {
-    use std::arch::x86_64::*;
-
-    let rg = _mm_unpacklo_epi8(r, g);
-    let rg_keep = _mm_set_epi8(
-        -128i8, -128i8, -128i8, -128i8, -128i8, 7i8, 6i8, -128i8, 5i8, 4i8, -128i8,
-        3i8, 2i8, -128i8, 1i8, 0i8,
-    );
-    let b_place = _mm_set_epi8(
-        -128i8, -128i8, -128i8, -128i8, 3i8, -128i8, -128i8, 2i8, -128i8, -128i8,
-        1i8, -128i8, -128i8, 0i8, -128i8, -128i8,
-    );
-    let mask12 = _mm_set_epi8(
-        0i8, 0i8, 0i8, 0i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
-        -128i8, -128i8, -128i8, -128i8, -128i8,
-    );
-    let merged = _mm_or_si128(_mm_shuffle_epi8(rg, rg_keep), _mm_shuffle_epi8(b, b_place));
-    _mm_maskmoveu_si128(merged, mask12, dst as *mut i8);
 }
 
 pub struct CameraCapture {
@@ -351,6 +335,7 @@ pub struct CameraCapture {
     width: u32,
     height: u32,
     avx2_available: bool,
+    raw_yuyv_buf: Vec<u8>,
     rgb_buf: Vec<u8>,
 }
 
@@ -388,6 +373,7 @@ impl CameraCapture {
             width,
             height,
             avx2_available: is_x86_feature_detected!("avx2"),
+            raw_yuyv_buf: Vec::new(),
             rgb_buf: Vec::new(),
         })
     }
@@ -397,7 +383,6 @@ impl CameraCapture {
     }
 
     pub fn next_frame(&mut self) -> Result<Frame, CameraError> {
-        // 以实际交付帧的分辨率为准，而非请求格式（高分辨率下相机常压缩交付）。
         let buffer = self
             .camera
             .frame()
@@ -408,11 +393,9 @@ impl CameraCapture {
         self.width = width;
         self.height = height;
 
-        // 相机实际帧格式不一定是 YUYV（如 1080p 常见 MJPEG 压缩帧，体积远小于
-        // width*height*2）。YUYV 帧走自定义解码器；其它格式直接由 nokhwa
-        // 解码为 RGB（RGB 直通最快），此时不适用所选 YUYV 解码器，上层走
-        // Frame::to_vec() 的 RGB 路径。
-        if buffer.source_frame_format() == nokhwa::utils::FrameFormat::YUYV {
+        let is_yuyv = buffer.source_frame_format() == nokhwa::utils::FrameFormat::YUYV;
+
+        if is_yuyv {
             let expected_len = width as usize * height as usize * 2;
             let raw = buffer.buffer();
             if raw.len() < expected_len {
@@ -424,21 +407,24 @@ impl CameraCapture {
                     height
                 )));
             }
+            // 复用 YUYV 缓冲：resize 不会重新分配（容量足够时），copy_from_slice 用 SIMD 拷贝
+            self.raw_yuyv_buf.resize(expected_len, 0);
+            self.raw_yuyv_buf[..expected_len].copy_from_slice(&raw[..expected_len]);
             Ok(Frame {
-                data: Vec::new(),
+                raw_yuyv: std::mem::take(&mut self.raw_yuyv_buf),
+                rgb_data: Vec::new(),
                 width,
                 height,
-                raw_yuyv: Some(raw[..expected_len].to_vec()),
             })
         } else {
             let img = buffer
                 .decode_image::<nokhwa::pixel_format::RgbFormat>()
                 .map_err(|e| CameraError::FrameError(e.to_string()))?;
             Ok(Frame {
-                data: img.to_vec(),
+                raw_yuyv: Vec::new(),
                 width: img.width(),
                 height: img.height(),
-                raw_yuyv: None,
+                rgb_data: img.to_vec(),
             })
         }
     }
@@ -454,28 +440,26 @@ impl CameraCapture {
         let n = w * h;
         let mut pixels = vec![egui::Color32::BLACK; n];
 
-        if let Some(yuyv) = frame.raw_yuyv() {
+        if !frame.raw_yuyv.is_empty() {
+            let yuyv = &frame.raw_yuyv;
             match decoder {
                 Decoder::Gpu => {
-                    if let Some(dec) = gpu_decoder.as_mut() {
-                        if let Ok(img) = dec.decode(yuyv, w as u32, h as u32) {
-                            return img.pixels;
-                        }
-                        eprintln!("GPU decode failed, falling back to scalar");
+                    let ok = gpu_decoder.as_mut()
+                        .and_then(|dec| dec.decode(yuyv, w as u32, h as u32).ok());
+                    match ok {
+                        Some(img) => return img.pixels,
+                        None => decode_yuyv_to_color32_scalar(yuyv, &mut pixels, w, h),
                     }
-                    self.rgb_buf.resize(n * 3, 0);
-                    decode_yuyv_to_rgb_scalar(yuyv, &mut self.rgb_buf, w, h);
-                    rgb_to_color32(&self.rgb_buf, &mut pixels);
                 }
                 Decoder::Scalar => {
-                    self.rgb_buf.resize(n * 3, 0);
-                    decode_yuyv_to_rgb_scalar(yuyv, &mut self.rgb_buf, w, h);
-                    rgb_to_color32(&self.rgb_buf, &mut pixels);
+                    decode_yuyv_to_color32_scalar(yuyv, &mut pixels, w, h);
                 }
                 Decoder::Simd => {
-                    self.rgb_buf.resize(n * 3, 0);
-                    decode_yuyv_to_rgb_simd(yuyv, &mut self.rgb_buf, w, h, self.avx2_available);
-                    rgb_to_color32(&self.rgb_buf, &mut pixels);
+                    if self.avx2_available {
+                        decode_yuyv_to_color32_simd(yuyv, &mut pixels, w, h);
+                    } else {
+                        decode_yuyv_to_color32_scalar(yuyv, &mut pixels, w, h);
+                    }
                 }
                 Decoder::Nokhwa => {
                     self.rgb_buf.resize(n * 3, 0);
@@ -484,7 +468,7 @@ impl CameraCapture {
                 }
             }
         } else {
-            rgb_to_color32(frame.data(), &mut pixels);
+            rgb_to_color32(&frame.rgb_data, &mut pixels);
         }
         pixels
     }
@@ -497,10 +481,10 @@ impl Drop for CameraCapture {
 }
 
 pub struct Frame {
-    data: Vec<u8>,
+    raw_yuyv: Vec<u8>,
+    rgb_data: Vec<u8>,
     width: u32,
     height: u32,
-    pub raw_yuyv: Option<Vec<u8>>,
 }
 
 impl Frame {
@@ -512,12 +496,8 @@ impl Frame {
         self.height
     }
 
-    pub fn data(&self) -> &[u8] {
-        &self.data
-    }
-
-    pub fn raw_yuyv(&self) -> Option<&[u8]> {
-        self.raw_yuyv.as_deref()
+    pub fn raw_yuyv(&self) -> &[u8] {
+        &self.raw_yuyv
     }
 }
 
@@ -882,14 +862,16 @@ impl GpuDecoder {
         let pixel_count = (width * height) as usize;
         let y_bytes = pixel_count;
 
-        // Y 平面：YUYV 中 Y 位于偶数索引（0,2,4,...），逐像素抽取。
-        for i in 0..y_bytes {
-            self.y_data[i] = yuyv[i * 2];
+        // Y 平面：YUYV 中 Y 位于偶数索引（0,2,4,...），逐宏像素抽取。
+        // 每个宏像素 [Y0, U, Y1, V] 抽取 Y0 和 Y1，用 copy_from_slice 批量拷贝。
+        for i in 0..(y_bytes / 2) {
+            let src_base = i * 4;
+            let dst_base = i * 2;
+            self.y_data[dst_base] = yuyv[src_base];
+            self.y_data[dst_base + 1] = yuyv[src_base + 2];
         }
         // UV 平面：GPU shader 按逐像素的 (U,V) 对采样，因此把每个宏像素的
-        // (U,V) 复制成两份（uv_data 是 width*2 字节/行），奇数宽度时把最后一对
-        // 复制给末尾像素。注意 src 必须按行偏移 `row * width * 2` 取，否则
-        // 后续行会错误复用第一行的色度。
+        // (U,V) 复制成两份（uv_data 是 width*2 字节/行）。
         let pairs = (width as usize / 2).min(yuyv.len() / 4);
         for row in 0..height as usize {
             let row_offset = row * width as usize * 2;
@@ -1026,22 +1008,16 @@ impl GpuDecoder {
             self.staging_buffers[prev].unmap();
 
             // staging buffer 的行步长是 256 对齐后的 bytes_per_row，每行只有前
-            // width*4 字节是真实 RGBA，其余是 padding。必须按行偏移（row * row_pitch）
-            // 定位，每行只取 width 个像素，否则会把 padding 垃圾当像素读出来。
+            // width*4 字节是真实 RGBA，其余是 padding。按行批量拷贝。
             let row_pitch = bytes_per_row as usize;
             let mut pixels = vec![egui::Color32::BLACK; pixel_count];
             let dst = bytemuck::cast_slice_mut::<egui::Color32, u8>(&mut pixels);
+            let row_bytes = width as usize * 4;
             for row in 0..height as usize {
-                let row_start = row * row_pitch;
-                let dst_row = row * width as usize * 4;
-                for col in 0..width as usize {
-                    let si = row_start + col * 4;
-                    let di = dst_row + col * 4;
-                    dst[di] = rgba[si];
-                    dst[di + 1] = rgba[si + 1];
-                    dst[di + 2] = rgba[si + 2];
-                    dst[di + 3] = 255;
-                }
+                let src_start = row * row_pitch;
+                let dst_start = row * row_bytes;
+                dst[dst_start..dst_start + row_bytes]
+                    .copy_from_slice(&rgba[src_start..src_start + row_bytes]);
             }
 
             self.ready = self.pending;
@@ -1256,33 +1232,16 @@ mod tests {
         yuyv
     }
 
-    /// 用传入的 GpuDecoder 解码并返回扁平 RGB 字节（复用同一个 wgpu 设备）。
-    /// 双缓冲回读下首帧返回黑色占位，因此先做一次预热解码再取真实结果。
-    fn gpu_decode_with(
-        decoder: &mut GpuDecoder,
-        yuyv: &[u8],
-        width: u32,
-        height: u32,
-    ) -> Vec<u8> {
-        decoder
-            .decode(yuyv, width, height)
-            .expect("GPU decode warmup failed");
-        let img = decoder.decode(yuyv, width, height).expect("GPU decode failed");
-        img.pixels
-            .iter()
-            .flat_map(|c| [c.r(), c.g(), c.b()])
-            .collect()
-    }
-
     /// 校验 Scalar / SIMD / Nokhwa 三个 CPU 路径输出一致。
     fn check_stripe_cpu(width: usize, height: usize, stripe_width: usize) {
         let yuyv = make_stripe_yuyv(width, height, stripe_width);
+        let n = width * height;
 
-        let mut scalar_out = vec![0u8; width * height * 3];
-        decode_yuyv_to_rgb_scalar(&yuyv, &mut scalar_out, width, height);
+        let mut scalar_out = vec![egui::Color32::BLACK; n];
+        decode_yuyv_to_color32_scalar(&yuyv, &mut scalar_out, width, height);
 
-        let mut simd_out = vec![0u8; width * height * 3];
-        decode_yuyv_to_rgb_simd(&yuyv, &mut simd_out, width, height, true);
+        let mut simd_out = vec![egui::Color32::BLACK; n];
+        decode_yuyv_to_color32_simd(&yuyv, &mut simd_out, width, height);
         assert_eq!(
             scalar_out, simd_out,
             "SIMD mismatch @ {}x{} stripe={}",
@@ -1294,10 +1253,12 @@ mod tests {
             &yuyv,
             nokhwa::utils::FrameFormat::YUYV,
         );
-        let nokhwa_out = buffer
+        let nokhwa_rgb = buffer
             .decode_image::<nokhwa::pixel_format::RgbFormat>()
             .unwrap()
             .to_vec();
+        let mut nokhwa_out = vec![egui::Color32::BLACK; n];
+        rgb_to_color32(&nokhwa_rgb, &mut nokhwa_out);
         assert_eq!(
             scalar_out, nokhwa_out,
             "Nokhwa mismatch @ {}x{} stripe={}",
@@ -1310,12 +1271,13 @@ mod tests {
         let width = 4usize;
         let height = 2usize;
         let yuyv = make_test_yuyv(width, height);
+        let n = width * height;
 
-        let mut scalar_out = vec![0u8; width * height * 3];
-        decode_yuyv_to_rgb_scalar(&yuyv, &mut scalar_out, width, height);
+        let mut scalar_out = vec![egui::Color32::BLACK; n];
+        decode_yuyv_to_color32_scalar(&yuyv, &mut scalar_out, width, height);
 
-        let mut simd_out = vec![0u8; width * height * 3];
-        decode_yuyv_to_rgb_simd(&yuyv, &mut simd_out, width, height, true);
+        let mut simd_out = vec![egui::Color32::BLACK; n];
+        decode_yuyv_to_color32_simd(&yuyv, &mut simd_out, width, height);
 
         assert_eq!(scalar_out, simd_out, "Scalar and SIMD outputs must match");
     }
@@ -1325,17 +1287,19 @@ mod tests {
         let width = 4usize;
         let height = 2usize;
         let yuyv = make_test_yuyv(width, height);
+        let n = width * height;
 
-        let mut scalar_out = vec![0u8; width * height * 3];
-        decode_yuyv_to_rgb_scalar(&yuyv, &mut scalar_out, width, height);
+        let mut scalar_out = vec![egui::Color32::BLACK; n];
+        decode_yuyv_to_color32_scalar(&yuyv, &mut scalar_out, width, height);
 
         let buffer = nokhwa::Buffer::new(
             nokhwa::utils::Resolution::new(width as u32, height as u32),
             &yuyv,
             nokhwa::utils::FrameFormat::YUYV,
         );
-        let nokhwa_img = buffer.decode_image::<nokhwa::pixel_format::RgbFormat>().unwrap();
-        let nokhwa_out = nokhwa_img.to_vec();
+        let nokhwa_rgb = buffer.decode_image::<nokhwa::pixel_format::RgbFormat>().unwrap().to_vec();
+        let mut nokhwa_out = vec![egui::Color32::BLACK; n];
+        rgb_to_color32(&nokhwa_rgb, &mut nokhwa_out);
 
         assert_eq!(scalar_out, nokhwa_out, "Scalar and Nokhwa outputs must match");
     }
@@ -1345,9 +1309,10 @@ mod tests {
         let width = 4u32;
         let height = 2u32;
         let yuyv = make_test_yuyv(width as usize, height as usize);
+        let n = (width * height) as usize;
 
-        let mut scalar_out = vec![0u8; width as usize * height as usize * 3];
-        decode_yuyv_to_rgb_scalar(&yuyv, &mut scalar_out, width as usize, height as usize);
+        let mut scalar_out = vec![egui::Color32::BLACK; n];
+        decode_yuyv_to_color32_scalar(&yuyv, &mut scalar_out, width as usize, height as usize);
 
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -1359,9 +1324,11 @@ mod tests {
             std::sync::Arc::new(device),
             std::sync::Arc::new(queue),
         );
-        let gpu_out = gpu_decode_with(&mut gpu_decoder, &yuyv, width, height);
+        let gpu_img = gpu_decoder.decode(&yuyv, width, height).expect("GPU warmup");
+        let gpu_img2 = gpu_decoder.decode(&yuyv, width, height).expect("GPU decode");
 
-        assert_eq!(scalar_out, gpu_out, "Scalar and GPU outputs must match");
+        assert_eq!(scalar_out, gpu_img2.pixels, "Scalar and GPU outputs must match");
+        let _ = gpu_img;
     }
 
     /// 纯色条纹图（红绿蓝白黑）的 CPU 三路径一致性测试，覆盖多种尺寸，
@@ -1397,17 +1364,19 @@ mod tests {
             (16, 16, 2),
         ] {
             let yuyv = make_stripe_yuyv(width as usize, height as usize, stripe_width);
-            let mut scalar_out = vec![0u8; width as usize * height as usize * 3];
-            decode_yuyv_to_rgb_scalar(
+            let n = (width * height) as usize;
+            let mut scalar_out = vec![egui::Color32::BLACK; n];
+            decode_yuyv_to_color32_scalar(
                 &yuyv,
                 &mut scalar_out,
                 width as usize,
                 height as usize,
             );
 
-            let gpu_out = gpu_decode_with(&mut gpu_decoder, &yuyv, width, height);
+            let _ = gpu_decoder.decode(&yuyv, width, height).expect("warmup");
+            let gpu_img = gpu_decoder.decode(&yuyv, width, height).expect("GPU decode");
             assert_eq!(
-                scalar_out, gpu_out,
+                scalar_out, gpu_img.pixels,
                 "GPU mismatch @ {}x{} stripe={}",
                 width, height, stripe_width
             );
@@ -1422,24 +1391,25 @@ mod tests {
         let width = 1280usize;
         let height = 720usize;
         let yuyv = make_stripe_yuyv(width, height, 8);
-        let mut scalar_out = vec![0u8; width * height * 3];
-        let mut simd_out = vec![0u8; width * height * 3];
+        let n = width * height;
+        let mut scalar_out = vec![egui::Color32::BLACK; n];
+        let mut simd_out = vec![egui::Color32::BLACK; n];
 
-        decode_yuyv_to_rgb_scalar(&yuyv, &mut scalar_out, width, height);
-        decode_yuyv_to_rgb_simd(&yuyv, &mut simd_out, width, height, true);
+        decode_yuyv_to_color32_scalar(&yuyv, &mut scalar_out, width, height);
+        decode_yuyv_to_color32_simd(&yuyv, &mut simd_out, width, height);
         assert_eq!(scalar_out, simd_out, "1280x720 SIMD mismatch");
 
         let iters: u32 = if cfg!(debug_assertions) { 10 } else { 50 };
 
         let start = std::time::Instant::now();
         for _ in 0..iters {
-            decode_yuyv_to_rgb_scalar(&yuyv, &mut scalar_out, width, height);
+            decode_yuyv_to_color32_scalar(&yuyv, &mut scalar_out, width, height);
         }
         let scalar_time = start.elapsed().as_secs_f64() / iters as f64;
 
         let start = std::time::Instant::now();
         for _ in 0..iters {
-            decode_yuyv_to_rgb_simd(&yuyv, &mut simd_out, width, height, true);
+            decode_yuyv_to_color32_simd(&yuyv, &mut simd_out, width, height);
         }
         let simd_time = start.elapsed().as_secs_f64() / iters as f64;
 
@@ -1477,7 +1447,7 @@ mod tests {
         let yuyv = make_stripe_yuyv(width as usize, height as usize, 8);
 
         // 预热：双缓冲首帧返回占位，先提交一帧再开始计时。
-        gpu_decode_with(&mut gpu_decoder, &yuyv, width, height);
+        let _ = gpu_decoder.decode(&yuyv, width, height).expect("GPU warmup");
 
         let iters: u32 = if cfg!(debug_assertions) { 10 } else { 100 };
         let start = std::time::Instant::now();
