@@ -352,7 +352,14 @@ impl CameraCapture {
         let (width, height) = (format.width(), format.height());
 
         let supported = camera.compatible_fourcc();
-        eprintln!("Camera format: {:?} {}x{} decoder={:?}", format.format(), width, height, decoder);
+        eprintln!(
+            "Camera format: {:?} {}x{} @{}fps decoder={:?}",
+            format.format(),
+            width,
+            height,
+            format.frame_rate(),
+            decoder
+        );
         if let Ok(formats) = &supported {
             eprintln!("Supported formats: {:?}", formats);
         }

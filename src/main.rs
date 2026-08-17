@@ -9,10 +9,12 @@ use nokhwa::pixel_format::RgbFormat;
 use nokhwa::utils::{CameraIndex, RequestedFormat};
 
 mod camera;
+mod utilization;
 use camera::{
     decode_yuyv_color_image, decode_yuyv_to_rgb_scalar, decode_yuyv_to_rgb_simd, CameraCapture,
     Decoder, GpuDecoder, SharedInterFrameInterval, SharedSwapBuffer, TimestampedFrame,
 };
+use utilization::UtilizationSampler;
 
 struct DeskHopMirrorApp {
     frame_buffer: Arc<SharedSwapBuffer>,
@@ -36,6 +38,9 @@ struct DeskHopMirrorApp {
     hud_text: String,
     hud_last_update: Instant,
     last_frame_capture: Option<Instant>,
+    utilization: UtilizationSampler,
+    cpu_usage: f32,
+    gpu_usage: f32,
 }
 
 struct FPSCounter {
@@ -189,6 +194,9 @@ impl DeskHopMirrorApp {
             hud_text: String::new(),
             hud_last_update: Instant::now(),
             last_frame_capture: None,
+            utilization: UtilizationSampler::new(),
+            cpu_usage: 0.0,
+            gpu_usage: 0.0,
         }
     }
 
@@ -458,8 +466,11 @@ impl DeskHopMirrorApp {
                 "Running"
             };
             let timing = self.frame_timing.snapshot();
+            let (cpu, gpu) = self.utilization.tick();
+            self.cpu_usage = cpu;
+            self.gpu_usage = gpu;
             self.hud_text = format!(
-                "Resolution: {}x{}\nFormat: {}\nCamera FPS: {}\nUI FPS: {:.1}\nDecode: {:.1} ms\nFrame interval: {:.1} ms\nLatency: {:.1} ms\nFrames: {}\nDecoder: {}\nState: {}",
+                "Resolution: {}x{}\nFormat: {}\nCamera FPS: {}\nUI FPS: {:.1}\nDecode: {:.1} ms\nFrame interval: {:.1} ms\nLatency: {:.1} ms\nFrames: {}\nDecoder: {}\nCPU: {:.0}%  GPU: {:.0}%\nState: {}",
                 w,
                 h,
                 timing.format,
@@ -470,6 +481,8 @@ impl DeskHopMirrorApp {
                 self.last_latency_ms,
                 timing.frame_count,
                 self.decoder,
+                self.cpu_usage,
+                self.gpu_usage,
                 state,
             );
             self.hud_last_update = now;
@@ -621,7 +634,8 @@ fn bench_decode(
 }
 
 /// 单解码器基准：采集 + 解码运行 `seconds` 秒，返回统计摘要。
-fn bench_single(seconds: f64, decoder: Decoder) -> String {
+/// `res` 为 Some((w,h)) 时用 Exact 请求该分辨率（默认 AbsoluteHighestResolution）。
+fn bench_single(seconds: f64, decoder: Decoder, res: Option<(u32, u32)>) -> String {
     let mut gpu: Option<GpuDecoder> = None;
     if decoder == Decoder::Gpu {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
@@ -636,13 +650,21 @@ fn bench_single(seconds: f64, decoder: Decoder) -> String {
         ));
     }
 
-    let mut cam = match CameraCapture::new(
-        CameraIndex::default(),
-        RequestedFormat::new::<RgbFormat>(
+    let requested = match res {
+        Some((w, h)) => RequestedFormat::with_formats(
+            nokhwa::utils::RequestedFormatType::Closest(nokhwa::utils::CameraFormat::new(
+                nokhwa::utils::Resolution::new(w, h),
+                nokhwa::utils::FrameFormat::YUYV,
+                30,
+            )),
+            &[nokhwa::utils::FrameFormat::YUYV],
+        ),
+        None => RequestedFormat::new::<RgbFormat>(
             nokhwa::utils::RequestedFormatType::AbsoluteHighestResolution,
         ),
-        decoder,
-    ) {
+    };
+
+    let mut cam = match CameraCapture::new(CameraIndex::default(), requested, decoder) {
         Ok(c) => c,
         Err(e) => return format!("decoder={:12} camera init failed: {e}", decoder),
     };
@@ -687,8 +709,8 @@ fn bench_single(seconds: f64, decoder: Decoder) -> String {
     )
 }
 
-/// CLI 基准入口：`--bench [seconds] [nokhwa|scalar|simd|gpu|all]`。
-fn run_benchmark(seconds: f64, decoder: Option<Decoder>) {
+/// CLI 基准入口：`--bench [seconds] [nokhwa|scalar|simd|gpu|all] [width] [height]`。
+fn run_benchmark(seconds: f64, decoder: Option<Decoder>, res: Option<(u32, u32)>) {
     let decoders: Vec<Decoder> = match decoder {
         Some(d) => vec![d],
         None => vec![Decoder::Nokhwa, Decoder::Scalar, Decoder::Simd, Decoder::Gpu],
@@ -703,7 +725,7 @@ fn run_benchmark(seconds: f64, decoder: Option<Decoder>) {
     );
     println!("{}", "-".repeat(66));
     for d in decoders {
-        println!("{}", bench_single(seconds, d));
+        println!("{}", bench_single(seconds, d, res));
     }
 }
 
@@ -726,7 +748,14 @@ fn main() -> eframe::Result<()> {
                 return Ok(());
             }
         };
-        run_benchmark(seconds, decoder);
+        let res = match (args.get(pos + 3), args.get(pos + 4)) {
+            (Some(w), Some(h)) => match (w.parse::<u32>(), h.parse::<u32>()) {
+                (Ok(w), Ok(h)) => Some((w, h)),
+                _ => None,
+            },
+            _ => None,
+        };
+        run_benchmark(seconds, decoder, res);
         return Ok(());
     }
 
