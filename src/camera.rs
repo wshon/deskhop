@@ -614,9 +614,15 @@ pub fn decode_yuyv_color_image(
             egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
         }
         Decoder::Nokhwa => {
-            let mut rgb = vec![0u8; width as usize * height as usize * 3];
-            decode_yuyv_to_rgb_scalar(yuyv, &mut rgb, width as usize, height as usize);
-            egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
+            let pixel_count = width as usize * height as usize;
+            let mut rgba = vec![0u8; pixel_count * 4];
+            match nokhwa::utils::buf_yuyv422_to_rgb(yuyv, &mut rgba, true) {
+                Ok(()) => egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba),
+                Err(e) => {
+                    tracing::error!("nokhwa YUYV decode failed: {e}");
+                    egui::ColorImage::new([width as usize, height as usize], egui::Color32::BLACK)
+                }
+            }
         }
     }
 }
