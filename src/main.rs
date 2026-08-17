@@ -519,7 +519,6 @@ impl eframe::App for DeskHopMirrorApp {
                     *gpu_opt = Some(GpuDecoder::new(
                         render_state.device.clone(),
                         render_state.queue.clone(),
-                        render_state.target_format,
                     ));
                 }
             }
@@ -651,7 +650,6 @@ fn bench_single(seconds: f64, decoder: Decoder, res: Option<(u32, u32)>) -> Stri
         gpu = Some(GpuDecoder::new(
             std::sync::Arc::new(device),
             std::sync::Arc::new(queue),
-            wgpu::TextureFormat::Rgba8Unorm,
         ));
     }
 
