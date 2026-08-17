@@ -15,7 +15,7 @@ use camera::{
     CameraCapture, SharedInterFrameInterval, SharedSwapBuffer, TimestampedFrame,
 };
 use decoder::{
-    decode_yuyv_to_color32_scalar, decode_yuyv_to_color32_simd, Decoder, GpuDecoder,
+    DecodeResult, Decoder, FrameDecoder, GpuDecoder,
 };
 use utilization::UtilizationSampler;
 
@@ -248,6 +248,7 @@ impl DeskHopMirrorApp {
             running.store(true, Ordering::SeqCst);
 
             let mut frame_count = 0u32;
+            let mut frame_decoder = FrameDecoder::new(decoder, gpu_decoder);
 
             while running.load(Ordering::SeqCst) {
                 let t0 = Instant::now();
@@ -260,31 +261,17 @@ impl DeskHopMirrorApp {
                         let width = frame.width();
                         let height = frame.height();
 
-                        let decoder = Decoder::from_u8(decoder_shared.load(Ordering::Relaxed));
-                        let (pixels, gpu_texture_index, gpu_textures_resized) = if decoder == Decoder::Gpu {
-                            let mut gpu_guard = gpu_decoder.lock().unwrap();
-                            if let Some(ref mut gpu_dec) = *gpu_guard {
-                                if !frame.raw_yuyv().is_empty() {
-                                    match gpu_dec.decode(frame.raw_yuyv(), width, height) {
-                                        Ok(result) => {
-                                            (result.pixels.unwrap_or_default(), result.texture_index, result.resized)
-                                        }
-                                        Err(_) => {
-                                            let mut px = vec![egui::Color32::BLACK; (width * height) as usize];
-                                            decode_yuyv_to_color32_scalar(frame.raw_yuyv(), &mut px, width as usize, height as usize);
-                                            (px, None, false)
-                                        }
-                                    }
-                                } else {
-                                    (vec![egui::Color32::BLACK; (width * height) as usize], None, false)
-                                }
-                            } else {
-                                (vec![egui::Color32::BLACK; (width * height) as usize], None, false)
-                            }
+                        frame_decoder.set_kind(Decoder::from_u8(decoder_shared.load(Ordering::Relaxed)));
+                        let result = if !frame.raw_yuyv().is_empty() {
+                            frame_decoder.decode_yuyv(frame.raw_yuyv(), width, height)
                         } else {
-                            let mut none = None;
-                            let gpu_opt: &mut Option<GpuDecoder> = &mut none;
-                            (cam.decode(&frame, decoder, gpu_opt), None, false)
+                            DecodeResult::Pixels(FrameDecoder::rgb_to_pixels(frame.rgb_data()))
+                        };
+                        let (pixels, gpu_texture_index, gpu_textures_resized) = match result {
+                            DecodeResult::Pixels(px) => (px, None, false),
+                            DecodeResult::GpuTexture { texture_index, resized } => {
+                                (vec![], Some(texture_index), resized)
+                            }
                         };
 
                         frame_timing.record(FrameTiming {
@@ -672,52 +659,24 @@ fn process_cpu_seconds() -> f64 {
     0.0
 }
 
-/// 用指定解码器对单帧 YUYV 解码（与 GUI 相同的代码路径）。
-fn bench_decode(
-    decoder: Decoder,
-    gpu: &mut Option<GpuDecoder>,
-    yuyv: &[u8],
-    width: u32,
-    height: u32,
-) {
-    match decoder {
-        Decoder::Gpu => {
-            if let Some(g) = gpu.as_mut() {
-                let _ = g.decode(yuyv, width, height);
-            }
-        }
-        Decoder::Simd => {
-            let mut pixels = vec![egui::Color32::BLACK; (width * height) as usize];
-            decode_yuyv_to_color32_simd(
-                yuyv,
-                &mut pixels,
-                width as usize,
-                height as usize,
-            );
-        }
-        Decoder::Nokhwa | Decoder::Scalar => {
-            let mut pixels = vec![egui::Color32::BLACK; (width * height) as usize];
-            decode_yuyv_to_color32_scalar(yuyv, &mut pixels, width as usize, height as usize);
-        }
-    }
-}
-
 /// 单解码器基准：采集 + 解码运行 `seconds` 秒，返回统计摘要。
 /// `res` 为 Some((w,h)) 时用 Exact 请求该分辨率（默认 AbsoluteHighestResolution）。
 fn bench_single(seconds: f64, decoder: Decoder, res: Option<(u32, u32)>) -> String {
-    let mut gpu: Option<GpuDecoder> = None;
+    let gpu_shared = Arc::new(std::sync::Mutex::new(None));
     if decoder == Decoder::Gpu {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .expect("wgpu adapter");
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
             .expect("wgpu device");
-        gpu = Some(GpuDecoder::new(
+        *gpu_shared.lock().unwrap() = Some(GpuDecoder::new(
             std::sync::Arc::new(device),
             std::sync::Arc::new(queue),
             true,
         ));
     }
+
+    let mut frame_decoder = FrameDecoder::new(decoder, gpu_shared);
 
     let requested = match res {
         Some((w, h)) => RequestedFormat::with_formats(
@@ -748,10 +707,8 @@ fn bench_single(seconds: f64, decoder: Decoder, res: Option<(u32, u32)>) -> Stri
         match cam.next_frame() {
             Ok(frame) => {
                 let (w, h) = (frame.width(), frame.height());
-                // YUYV 帧额外做所选解码器的 YUYV→RGB；非 YUYV（如 MJPEG）已在
-                // next_frame 内完成 RGB 直通解码，这里不重复。
-                if let Some(yuyv) = Some(frame.raw_yuyv()).filter(|r| !r.is_empty()) {
-                    bench_decode(decoder, &mut gpu, yuyv, w, h);
+                if !frame.raw_yuyv().is_empty() {
+                    frame_decoder.decode_yuyv(frame.raw_yuyv(), w, h);
                 }
                 frames += 1;
                 frame_ms_sum += t_frame.elapsed().as_secs_f64() * 1000.0;

@@ -57,6 +57,93 @@ pub fn rgb_to_color32(rgb: &[u8], dst: &mut [egui::Color32]) {
     }
 }
 
+pub enum DecodeResult {
+    Pixels(Vec<egui::Color32>),
+    GpuTexture { texture_index: usize, resized: bool },
+}
+
+pub struct FrameDecoder {
+    kind: Decoder,
+    gpu: std::sync::Arc<std::sync::Mutex<Option<GpuDecoder>>>,
+    rgb_buf: Vec<u8>,
+}
+
+impl FrameDecoder {
+    pub fn new(kind: Decoder, gpu: std::sync::Arc<std::sync::Mutex<Option<GpuDecoder>>>) -> Self {
+        Self {
+            kind,
+            gpu,
+            rgb_buf: Vec::new(),
+        }
+    }
+
+    pub fn set_kind(&mut self, kind: Decoder) {
+        self.kind = kind;
+    }
+
+    pub fn decode_yuyv(&mut self, yuyv: &[u8], width: u32, height: u32) -> DecodeResult {
+        let w = width as usize;
+        let h = height as usize;
+        let n = w * h;
+        match self.kind {
+            Decoder::Scalar => {
+                let mut pixels = vec![egui::Color32::BLACK; n];
+                decode_yuyv_to_color32_scalar(yuyv, &mut pixels, w, h);
+                DecodeResult::Pixels(pixels)
+            }
+            Decoder::Simd => {
+                let mut pixels = vec![egui::Color32::BLACK; n];
+                decode_yuyv_to_color32_simd(yuyv, &mut pixels, w, h);
+                DecodeResult::Pixels(pixels)
+            }
+            Decoder::Nokhwa => {
+                let mut pixels = vec![egui::Color32::BLACK; n];
+                self.rgb_buf.resize(n * 3, 0);
+                let _ = nokhwa::utils::buf_yuyv422_to_rgb(yuyv, &mut self.rgb_buf, false);
+                rgb_to_color32(&self.rgb_buf, &mut pixels);
+                DecodeResult::Pixels(pixels)
+            }
+            Decoder::Gpu => {
+                let mut guard = self.gpu.lock().unwrap();
+                if let Some(ref mut gpu_dec) = *guard {
+                    match gpu_dec.decode(yuyv, width, height) {
+                        Ok(result) => {
+                            if let Some(px) = result.pixels {
+                                DecodeResult::Pixels(px)
+                            } else if let Some(idx) = result.texture_index {
+                                DecodeResult::GpuTexture {
+                                    texture_index: idx,
+                                    resized: result.resized,
+                                }
+                            } else {
+                                let mut pixels = vec![egui::Color32::BLACK; n];
+                                decode_yuyv_to_color32_scalar(yuyv, &mut pixels, w, h);
+                                DecodeResult::Pixels(pixels)
+                            }
+                        }
+                        Err(_) => {
+                            let mut pixels = vec![egui::Color32::BLACK; n];
+                            decode_yuyv_to_color32_scalar(yuyv, &mut pixels, w, h);
+                            DecodeResult::Pixels(pixels)
+                        }
+                    }
+                } else {
+                    let mut pixels = vec![egui::Color32::BLACK; n];
+                    decode_yuyv_to_color32_scalar(yuyv, &mut pixels, w, h);
+                    DecodeResult::Pixels(pixels)
+                }
+            }
+        }
+    }
+
+    pub fn rgb_to_pixels(rgb: &[u8]) -> Vec<egui::Color32> {
+        let n = rgb.len() / 3;
+        let mut pixels = vec![egui::Color32::BLACK; n];
+        rgb_to_color32(rgb, &mut pixels);
+        pixels
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

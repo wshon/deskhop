@@ -6,11 +6,7 @@ use thiserror::Error;
 use nokhwa::utils::{CameraIndex, RequestedFormat};
 use nokhwa::Camera;
 
-use crate::decoder::{
-    Decoder, GpuDecoder,
-    decode_yuyv_to_color32_scalar, decode_yuyv_to_color32_simd,
-    rgb_to_color32,
-};
+use crate::decoder::Decoder;
 
 #[derive(Debug, Error)]
 pub enum CameraError {
@@ -25,9 +21,7 @@ pub struct CameraCapture {
     camera: Camera,
     width: u32,
     height: u32,
-    avx2_available: bool,
     raw_yuyv_buf: Vec<u8>,
-    rgb_buf: Vec<u8>,
 }
 
 impl CameraCapture {
@@ -63,9 +57,7 @@ impl CameraCapture {
             camera,
             width,
             height,
-            avx2_available: is_x86_feature_detected!("avx2"),
             raw_yuyv_buf: Vec::new(),
-            rgb_buf: Vec::new(),
         })
     }
 
@@ -118,55 +110,6 @@ impl CameraCapture {
             })
         }
     }
-
-    pub fn decode(
-        &mut self,
-        frame: &Frame,
-        decoder: Decoder,
-        gpu_decoder: &mut Option<GpuDecoder>,
-    ) -> Vec<egui::Color32> {
-        let w = frame.width() as usize;
-        let h = frame.height() as usize;
-        let n = w * h;
-        let mut pixels = vec![egui::Color32::BLACK; n];
-
-        if !frame.raw_yuyv.is_empty() {
-            let yuyv = &frame.raw_yuyv;
-            match decoder {
-                Decoder::Gpu => {
-                    let ok = gpu_decoder.as_mut()
-                        .and_then(|dec| dec.decode(yuyv, w as u32, h as u32).ok());
-                    match ok {
-                        Some(result) => {
-                            if let Some(px) = result.pixels {
-                                return px;
-                            }
-                            decode_yuyv_to_color32_scalar(yuyv, &mut pixels, w, h)
-                        }
-                        None => decode_yuyv_to_color32_scalar(yuyv, &mut pixels, w, h),
-                    }
-                }
-                Decoder::Scalar => {
-                    decode_yuyv_to_color32_scalar(yuyv, &mut pixels, w, h);
-                }
-                Decoder::Simd => {
-                    if self.avx2_available {
-                        decode_yuyv_to_color32_simd(yuyv, &mut pixels, w, h);
-                    } else {
-                        decode_yuyv_to_color32_scalar(yuyv, &mut pixels, w, h);
-                    }
-                }
-                Decoder::Nokhwa => {
-                    self.rgb_buf.resize(n * 3, 0);
-                    let _ = nokhwa::utils::buf_yuyv422_to_rgb(yuyv, &mut self.rgb_buf, false);
-                    rgb_to_color32(&self.rgb_buf, &mut pixels);
-                }
-            }
-        } else {
-            rgb_to_color32(&frame.rgb_data, &mut pixels);
-        }
-        pixels
-    }
 }
 
 impl Drop for CameraCapture {
@@ -193,6 +136,10 @@ impl Frame {
 
     pub fn raw_yuyv(&self) -> &[u8] {
         &self.raw_yuyv
+    }
+
+    pub fn rgb_data(&self) -> &[u8] {
+        &self.rgb_data
     }
 }
 
