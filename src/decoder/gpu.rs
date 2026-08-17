@@ -138,7 +138,7 @@ impl GpuDecoder {
             mapped_at_creation: false,
         });
 
-        Self {
+        let mut this = Self {
             device,
             queue,
             compute_pipeline,
@@ -156,7 +156,10 @@ impl GpuDecoder {
             height: 0,
             yuyv_padded: Vec::new(),
             readback_bytes_per_row: 0,
-        }
+        };
+        // 创建初始 1x1 资源，确保 output_texture() 在首帧解码前可用
+        let _ = this.resize(1, 1);
+        this
     }
 
     fn create_output_texture(device: &wgpu::Device, label: &str, width: u32, height: u32) -> wgpu::Texture {
@@ -215,7 +218,7 @@ impl GpuDecoder {
                 .copy_from_slice(&yuyv[src_start..src_start + yuyv_row_bytes]);
         }
 
-        let macro_width = width / 2;
+        let macro_width = (width / 2).max(1);
         self.queue.write_texture(
             wgpu::ImageCopyTexture {
                 texture: yuyv_input,
@@ -348,7 +351,7 @@ impl GpuDecoder {
         self.width = width;
         self.height = height;
 
-        let macro_width = width / 2;
+        let macro_width = (width / 2).max(1);
         let yuyv_row_bytes = (width * 2) as usize;
         let yuyv_row_stride = yuyv_row_bytes.div_ceil(256) * 256;
 

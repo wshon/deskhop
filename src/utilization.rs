@@ -1,17 +1,18 @@
 //! 进程 CPU / GPU 使用率采样（Windows 专用）。
 //!
-//! CPU：用 GetProcessTimes 取内核+用户累计时间，两次采样差 / 墙钟差。
+//! CPU：用 GetProcessTimes 取内核+用户累计时间，两次采样差 / 墙钟差 / 逻辑核心数。
 //! GPU：用 PDH 性能计数器 `\GPU Engine(pid_<pid>_*)\Utilization Percentage`
-//!       累加当前进程在各 GPU 引擎的利用率（两次采样差 / 采样间隔）。
+//!       通过 PdhGetFormattedCounterArrayW 读取所有匹配引擎实例的百分比并求和。
+//!       该计数器为 gauge 类型，直接返回瞬时百分比，无需做差值。
 //!
 //! 其它平台返回占位实现。
 
 #[cfg(target_os = "windows")]
 pub struct UtilizationSampler {
     last_cpu_time: f64,
-    last_gpu_time: f64,
     gpu_query: Option<GpuQuery>,
     last_sample: std::time::Instant,
+    num_logical_processors: f64,
 }
 
 #[cfg(target_os = "windows")]
@@ -19,12 +20,14 @@ impl UtilizationSampler {
     pub fn new() -> Self {
         let now = std::time::Instant::now();
         let gpu_query = GpuQuery::open();
-        let gpu_time = gpu_query.as_ref().and_then(|g| g.sample()).unwrap_or(0.0);
+        let num_logical_processors = std::thread::available_parallelism()
+            .map(|n| n.get() as f64)
+            .unwrap_or(1.0);
         Self {
             last_cpu_time: process_cpu_seconds(),
-            last_gpu_time: gpu_time,
             gpu_query,
             last_sample: now,
+            num_logical_processors,
         }
     }
 
@@ -37,26 +40,20 @@ impl UtilizationSampler {
         }
 
         let cpu_time = process_cpu_seconds();
-        let cpu_pct = ((cpu_time - self.last_cpu_time) / wall * 100.0) as f32;
+        let cpu_pct =
+            ((cpu_time - self.last_cpu_time) / wall / self.num_logical_processors * 100.0) as f32;
         self.last_cpu_time = cpu_time;
 
-        // GPU：sample() 返回 None 表示当前无 GPU 引擎数据（无 GPU 活动），
-        // 此时保持上次值并报 0% 使用率，避免差值计算污染。
-        let gpu_pct = match self.gpu_query.as_ref().and_then(|g| g.sample()) {
-            Some(gpu_time) => {
-                let pct = ((gpu_time - self.last_gpu_time) / wall * 100.0) as f32;
-                self.last_gpu_time = gpu_time;
-                pct
-            }
-            None => 0.0,
-        };
+        // GPU：Utilization Percentage 是 gauge 计数器，sample() 直接返回当前百分比。
+        let gpu_pct = self
+            .gpu_query
+            .as_ref()
+            .and_then(|g| g.sample())
+            .unwrap_or(0.0) as f32;
 
         self.last_sample = now;
 
-        (
-            cpu_pct.clamp(0.0, 100.0),
-            gpu_pct.clamp(0.0, 100.0),
-        )
+        (cpu_pct.clamp(0.0, 100.0), gpu_pct.clamp(0.0, 100.0))
     }
 }
 
@@ -138,30 +135,53 @@ impl GpuQuery {
             return None;
         }
 
-        // 首次采集建立基线
+        // 首次采集建立基线（gauge 计数器需要两次采集才能算出百分比）
         let _ = unsafe { PdhCollectQueryData(h_query) };
 
         Some(Self { h_query, counters })
     }
 
+    /// 读取所有匹配 GPU 引擎实例的 Utilization Percentage 并求和。
+    /// 使用 PdhGetFormattedCounterArrayW 处理通配符多实例计数器。
     fn sample(&self) -> Option<f64> {
         use windows_sys::Win32::System::Performance::{
-            PdhCollectQueryData, PdhGetFormattedCounterValue,
-            PDH_FMT_COUNTERVALUE,
+            PdhCollectQueryData, PdhGetFormattedCounterArrayW,
+            PDH_FMT_COUNTERVALUE_ITEM_W,
         };
 
-        // PDH_NO_DATA 表示当前进程尚无 GPU 引擎实例（无 GPU 活动），静默视为 0。
         if unsafe { PdhCollectQueryData(self.h_query) } != 0 {
             return None;
         }
+
         let mut total = 0.0f64;
         for &hc in &self.counters {
-            let mut item: PDH_FMT_COUNTERVALUE = unsafe { std::mem::zeroed() };
-            let mut ty = 0;
-            if unsafe { PdhGetFormattedCounterValue(hc, PDH_FMT_DOUBLE, &mut ty, &mut item) } == 0 {
-                total += unsafe { item.Anonymous.doubleValue };
+            // 预分配足够大的缓冲区（64 个实例远超实际 GPU 引擎数量）
+            const MAX_INSTANCES: usize = 64;
+            let mut items_buf: Vec<PDH_FMT_COUNTERVALUE_ITEM_W> =
+                vec![unsafe { std::mem::zeroed() }; MAX_INSTANCES];
+            let mut buf_size =
+                (MAX_INSTANCES * std::mem::size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>()) as u32;
+            let mut item_count: u32 = MAX_INSTANCES as u32;
+
+            let status = unsafe {
+                PdhGetFormattedCounterArrayW(
+                    hc,
+                    PDH_FMT_DOUBLE,
+                    &mut buf_size,
+                    &mut item_count,
+                    items_buf.as_mut_ptr(),
+                )
+            };
+
+            if status != 0 || item_count == 0 {
+                continue;
+            }
+
+            for item in &items_buf[..item_count as usize] {
+                total += unsafe { item.FmtValue.Anonymous.doubleValue };
             }
         }
+
         Some(total)
     }
 }
