@@ -15,7 +15,7 @@ use camera::{
     CameraCapture, SharedInterFrameInterval, SharedSwapBuffer, TimestampedFrame,
 };
 use decoder::{
-    DecodeResult, Decoder, FrameDecoder, GpuDecoder,
+    DecodeResult, Decoder, FrameDecoder,
 };
 use utilization::UtilizationSampler;
 
@@ -34,7 +34,7 @@ struct DeskHopMirrorApp {
     decoder: Decoder,
     prev_decoder: Decoder,
     decoder_shared: Arc<AtomicU8>,
-    gpu_decoder: Arc<std::sync::Mutex<Option<GpuDecoder>>>,
+    frame_decoder: Arc<std::sync::Mutex<FrameDecoder>>,
     camera_list: Vec<(String, CameraIndex)>,
     selected_camera: usize,
     paused: bool,
@@ -193,7 +193,7 @@ impl DeskHopMirrorApp {
             decoder: Decoder::Scalar,
             prev_decoder: Decoder::Scalar,
             decoder_shared: Arc::new(AtomicU8::new(Decoder::Scalar.to_u8())),
-            gpu_decoder: Arc::new(std::sync::Mutex::new(None)),
+            frame_decoder: Arc::new(std::sync::Mutex::new(FrameDecoder::new(Decoder::Scalar))),
             camera_list,
             selected_camera: 0,
             paused: false,
@@ -221,7 +221,7 @@ impl DeskHopMirrorApp {
         let inter_frame_interval = self.inter_frame_interval.clone();
         let decoder_shared = self.decoder_shared.clone();
         let egui_ctx = ctx.clone();
-        let gpu_decoder = self.gpu_decoder.clone();
+        let frame_decoder = self.frame_decoder.clone();
         let index = self
             .camera_list
             .get(self.selected_camera)
@@ -248,7 +248,6 @@ impl DeskHopMirrorApp {
             running.store(true, Ordering::SeqCst);
 
             let mut frame_count = 0u32;
-            let mut frame_decoder = FrameDecoder::new(decoder, gpu_decoder);
 
             while running.load(Ordering::SeqCst) {
                 let t0 = Instant::now();
@@ -261,12 +260,14 @@ impl DeskHopMirrorApp {
                         let width = frame.width();
                         let height = frame.height();
 
-                        frame_decoder.set_kind(Decoder::from_u8(decoder_shared.load(Ordering::Relaxed)));
+                        let mut fd = frame_decoder.lock().unwrap();
+                        fd.set_kind(Decoder::from_u8(decoder_shared.load(Ordering::Relaxed)));
                         let result = if !frame.raw_yuyv().is_empty() {
-                            frame_decoder.decode_yuyv(frame.raw_yuyv(), width, height)
+                            fd.decode_yuyv(frame.raw_yuyv(), width, height)
                         } else {
                             DecodeResult::Pixels(FrameDecoder::rgb_to_pixels(frame.rgb_data()))
                         };
+                        drop(fd);
                         let (pixels, gpu_texture_index, gpu_textures_resized) = match result {
                             DecodeResult::Pixels(px) => (px, None, false),
                             DecodeResult::GpuTexture { texture_index, resized } => {
@@ -523,9 +524,9 @@ impl eframe::App for DeskHopMirrorApp {
         // 再处理相机启动，确保采集线程在需要时能拿到已就绪的 GpuDecoder。
         if self.decoder == Decoder::Gpu {
             if let Some(render_state) = frame.wgpu_render_state() {
-                let mut gpu_opt = self.gpu_decoder.lock().unwrap();
-                if gpu_opt.is_none() {
-                    let gpu_dec = GpuDecoder::new(
+                let mut fd = self.frame_decoder.lock().unwrap();
+                if !fd.has_gpu() {
+                    fd.init_gpu(
                         render_state.device.clone(),
                         render_state.queue.clone(),
                         false,
@@ -533,18 +534,18 @@ impl eframe::App for DeskHopMirrorApp {
                     let device = render_state.device.clone();
                     let mut renderer = render_state.renderer.write();
                     for i in 0..2 {
-                        let tex = gpu_dec.output_texture(i);
-                        let srgb_view = tex.create_view(&wgpu::TextureViewDescriptor {
-                            format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
-                            ..Default::default()
-                        });
-                        self.gpu_texture_ids[i] = Some(renderer.register_native_texture(
-                            &device,
-                            &srgb_view,
-                            wgpu::FilterMode::Linear,
-                        ));
+                        if let Some(tex) = fd.output_texture(i) {
+                            let srgb_view = tex.create_view(&wgpu::TextureViewDescriptor {
+                                format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
+                                ..Default::default()
+                            });
+                            self.gpu_texture_ids[i] = Some(renderer.register_native_texture(
+                                &device,
+                                &srgb_view,
+                                wgpu::FilterMode::Linear,
+                            ));
+                        }
                     }
-                    *gpu_opt = Some(gpu_dec);
                 }
             }
         }
@@ -570,12 +571,11 @@ impl eframe::App for DeskHopMirrorApp {
                     if let Some(idx) = timestamped.gpu_texture_index {
                         if timestamped.gpu_textures_resized {
                             if let Some(render_state) = frame.wgpu_render_state() {
-                                let gpu_guard = self.gpu_decoder.lock().unwrap();
-                                if let Some(ref gpu_dec) = *gpu_guard {
-                                    let device = render_state.device.clone();
-                                    let mut renderer = render_state.renderer.write();
-                                    for i in 0..2 {
-                                        let tex = gpu_dec.output_texture(i);
+                                let fd = self.frame_decoder.lock().unwrap();
+                                let device = render_state.device.clone();
+                                let mut renderer = render_state.renderer.write();
+                                for i in 0..2 {
+                                    if let Some(tex) = fd.output_texture(i) {
                                         let srgb_view = tex.create_view(&wgpu::TextureViewDescriptor {
                                             format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
                                             ..Default::default()
@@ -662,21 +662,19 @@ fn process_cpu_seconds() -> f64 {
 /// 单解码器基准：采集 + 解码运行 `seconds` 秒，返回统计摘要。
 /// `res` 为 Some((w,h)) 时用 Exact 请求该分辨率（默认 AbsoluteHighestResolution）。
 fn bench_single(seconds: f64, decoder: Decoder, res: Option<(u32, u32)>) -> String {
-    let gpu_shared = Arc::new(std::sync::Mutex::new(None));
+    let mut frame_decoder = FrameDecoder::new(decoder);
     if decoder == Decoder::Gpu {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .expect("wgpu adapter");
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
             .expect("wgpu device");
-        *gpu_shared.lock().unwrap() = Some(GpuDecoder::new(
+        frame_decoder.init_gpu(
             std::sync::Arc::new(device),
             std::sync::Arc::new(queue),
             true,
-        ));
+        );
     }
-
-    let mut frame_decoder = FrameDecoder::new(decoder, gpu_shared);
 
     let requested = match res {
         Some((w, h)) => RequestedFormat::with_formats(

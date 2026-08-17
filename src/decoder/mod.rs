@@ -64,21 +64,38 @@ pub enum DecodeResult {
 
 pub struct FrameDecoder {
     kind: Decoder,
-    gpu: std::sync::Arc<std::sync::Mutex<Option<GpuDecoder>>>,
+    gpu: Option<GpuDecoder>,
     rgb_buf: Vec<u8>,
 }
 
 impl FrameDecoder {
-    pub fn new(kind: Decoder, gpu: std::sync::Arc<std::sync::Mutex<Option<GpuDecoder>>>) -> Self {
+    pub fn new(kind: Decoder) -> Self {
         Self {
             kind,
-            gpu,
+            gpu: None,
             rgb_buf: Vec::new(),
         }
     }
 
     pub fn set_kind(&mut self, kind: Decoder) {
         self.kind = kind;
+    }
+
+    pub fn init_gpu(
+        &mut self,
+        device: std::sync::Arc<wgpu::Device>,
+        queue: std::sync::Arc<wgpu::Queue>,
+        readback: bool,
+    ) {
+        self.gpu = Some(GpuDecoder::new(device, queue, readback));
+    }
+
+    pub fn has_gpu(&self) -> bool {
+        self.gpu.is_some()
+    }
+
+    pub fn output_texture(&self, index: usize) -> Option<&wgpu::Texture> {
+        self.gpu.as_ref().map(|g| g.output_texture(index))
     }
 
     pub fn decode_yuyv(&mut self, yuyv: &[u8], width: u32, height: u32) -> DecodeResult {
@@ -104,8 +121,7 @@ impl FrameDecoder {
                 DecodeResult::Pixels(pixels)
             }
             Decoder::Gpu => {
-                let mut guard = self.gpu.lock().unwrap();
-                if let Some(ref mut gpu_dec) = *guard {
+                if let Some(ref mut gpu_dec) = self.gpu {
                     match gpu_dec.decode(yuyv, width, height) {
                         Ok(result) => {
                             if let Some(px) = result.pixels {
