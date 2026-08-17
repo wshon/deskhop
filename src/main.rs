@@ -9,10 +9,13 @@ use nokhwa::pixel_format::RgbFormat;
 use nokhwa::utils::{CameraIndex, RequestedFormat};
 
 mod camera;
+mod decoder;
 mod utilization;
 use camera::{
-    decode_yuyv_to_color32_scalar, decode_yuyv_to_color32_simd, CameraCapture,
-    Decoder, GpuDecoder, SharedInterFrameInterval, SharedSwapBuffer, TimestampedFrame,
+    CameraCapture, SharedInterFrameInterval, SharedSwapBuffer, TimestampedFrame,
+};
+use decoder::{
+    decode_yuyv_to_color32_scalar, decode_yuyv_to_color32_simd, Decoder, GpuDecoder,
 };
 use utilization::UtilizationSampler;
 
