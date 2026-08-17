@@ -7,10 +7,10 @@ Windows 桌面摄像头镜像工具。使用 nokhwa 采集摄像头 YUYV 帧，�
 ## 构建与运行
 
 ```bash
-cargo run              # 启动 GUI
-cargo run -- --bench   # 无界面基准模式（采集+解码+输出资源占用表）
-cargo test             # 运行全部测试（含 GPU 解码正确性验证）
-cargo check            # 仅编译检查
+cargo run --release              # 启动 GUI（必须用 release，debug 模式性能不足）
+cargo run --release -- --bench   # 无界面基准模式（采集+解码+输出资源占用表）
+cargo test                       # 运行全部测试（含 GPU 解码正确性验证）
+cargo check                      # 仅编译检查
 ```
 
 Release 构建启用 LTO + codegen-units=1（见 Cargo.toml `[profile.release]`）。
