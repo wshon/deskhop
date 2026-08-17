@@ -1,5 +1,4 @@
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Instant;
 use thiserror::Error;
@@ -352,6 +351,7 @@ pub struct CameraCapture {
     width: u32,
     height: u32,
     avx2_available: bool,
+    rgb_buf: Vec<u8>,
 }
 
 impl CameraCapture {
@@ -388,15 +388,12 @@ impl CameraCapture {
             width,
             height,
             avx2_available: is_x86_feature_detected!("avx2"),
+            rgb_buf: Vec::new(),
         })
     }
 
     pub fn resolution(&self) -> (u32, u32) {
         (self.width, self.height)
-    }
-
-    pub fn avx2_available(&self) -> bool {
-        self.avx2_available
     }
 
     pub fn next_frame(&mut self) -> Result<Frame, CameraError> {
@@ -445,6 +442,52 @@ impl CameraCapture {
             })
         }
     }
+
+    pub fn decode(
+        &mut self,
+        frame: &Frame,
+        decoder: Decoder,
+        gpu_decoder: &mut Option<GpuDecoder>,
+    ) -> Vec<egui::Color32> {
+        let w = frame.width() as usize;
+        let h = frame.height() as usize;
+        let n = w * h;
+        let mut pixels = vec![egui::Color32::BLACK; n];
+
+        if let Some(yuyv) = frame.raw_yuyv() {
+            match decoder {
+                Decoder::Gpu => {
+                    if let Some(dec) = gpu_decoder.as_mut() {
+                        if let Ok(img) = dec.decode(yuyv, w as u32, h as u32) {
+                            return img.pixels;
+                        }
+                        eprintln!("GPU decode failed, falling back to scalar");
+                    }
+                    self.rgb_buf.resize(n * 3, 0);
+                    decode_yuyv_to_rgb_scalar(yuyv, &mut self.rgb_buf, w, h);
+                    rgb_to_color32(&self.rgb_buf, &mut pixels);
+                }
+                Decoder::Scalar => {
+                    self.rgb_buf.resize(n * 3, 0);
+                    decode_yuyv_to_rgb_scalar(yuyv, &mut self.rgb_buf, w, h);
+                    rgb_to_color32(&self.rgb_buf, &mut pixels);
+                }
+                Decoder::Simd => {
+                    self.rgb_buf.resize(n * 3, 0);
+                    decode_yuyv_to_rgb_simd(yuyv, &mut self.rgb_buf, w, h, self.avx2_available);
+                    rgb_to_color32(&self.rgb_buf, &mut pixels);
+                }
+                Decoder::Nokhwa => {
+                    self.rgb_buf.resize(n * 3, 0);
+                    let _ = nokhwa::utils::buf_yuyv422_to_rgb(yuyv, &mut self.rgb_buf, false);
+                    rgb_to_color32(&self.rgb_buf, &mut pixels);
+                }
+            }
+        } else {
+            rgb_to_color32(frame.data(), &mut pixels);
+        }
+        pixels
+    }
 }
 
 impl Drop for CameraCapture {
@@ -469,8 +512,8 @@ impl Frame {
         self.height
     }
 
-    pub fn to_vec(&self) -> Vec<u8> {
-        self.data.clone()
+    pub fn data(&self) -> &[u8] {
+        &self.data
     }
 
     pub fn raw_yuyv(&self) -> Option<&[u8]> {
@@ -527,7 +570,7 @@ impl SharedInterFrameInterval {
 }
 
 pub struct SwapBuffer {
-    buffers: [Option<Arc<TimestampedFrame>>; 2],
+    buffers: [Option<TimestampedFrame>; 2],
     write_index: usize,
 }
 
@@ -539,14 +582,14 @@ impl SwapBuffer {
         }
     }
 
-    pub fn write(&mut self, frame: Arc<TimestampedFrame>) {
+    pub fn write(&mut self, frame: TimestampedFrame) {
         self.buffers[self.write_index] = Some(frame);
         self.write_index ^= 1;
     }
 
-    pub fn read(&self) -> Option<Arc<TimestampedFrame>> {
+    pub fn read(&mut self) -> Option<TimestampedFrame> {
         let read_idx = self.write_index ^ 1;
-        self.buffers[read_idx].clone()
+        self.buffers[read_idx].take()
     }
 }
 
@@ -561,69 +604,31 @@ impl SharedSwapBuffer {
         }
     }
 
-    pub fn write(&self, frame: Arc<TimestampedFrame>) {
+    pub fn write(&self, frame: TimestampedFrame) {
         self.inner.lock().unwrap().write(frame);
     }
 
-    pub fn read(&self) -> Option<Arc<TimestampedFrame>> {
+    pub fn read(&self) -> Option<TimestampedFrame> {
         self.inner.lock().unwrap().read()
     }
 }
 
 pub struct TimestampedFrame {
-    pub color_image: egui::ColorImage,
+    pub pixels: Vec<egui::Color32>,
     pub width: u32,
     pub height: u32,
     pub capture_time: Instant,
 }
 
-/// 在采集线程按运行时选择的解码器把 YUYV 帧解码为 egui::ColorImage。
-/// - Gpu：使用传入的 GpuDecoder（由 UI 线程持有并初始化，采集线程加锁调用），
-///   失败时回退到 scalar；
-/// - Scalar：参考实现（BT.601 整数公式）；
-/// - Simd：AVX2 8 像素/次版本（avx2=false 时回退 scalar）；
-/// - Nokhwa：当前也走 scalar 路径（测试中用于与 nokhwa 库输出比对）。
-pub fn decode_yuyv_color_image(
-    yuyv: &[u8],
-    width: u32,
-    height: u32,
-    decoder: Decoder,
-    gpu_decoder: &mut Option<GpuDecoder>,
-    avx2: bool,
-) -> egui::ColorImage {
-    match decoder {
-        Decoder::Gpu => {
-            if let Some(dec) = gpu_decoder.as_mut() {
-                if let Ok(img) = dec.decode(yuyv, width, height) {
-                    return img;
-                }
-                eprintln!("GPU decode failed, falling back to scalar");
-            }
-            let mut rgb = vec![0u8; width as usize * height as usize * 3];
-            decode_yuyv_to_rgb_scalar(yuyv, &mut rgb, width as usize, height as usize);
-            egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
-        }
-        Decoder::Scalar => {
-            let mut rgb = vec![0u8; width as usize * height as usize * 3];
-            decode_yuyv_to_rgb_scalar(yuyv, &mut rgb, width as usize, height as usize);
-            egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
-        }
-        Decoder::Simd => {
-            let mut rgb = vec![0u8; width as usize * height as usize * 3];
-            decode_yuyv_to_rgb_simd(yuyv, &mut rgb, width as usize, height as usize, avx2);
-            egui::ColorImage::from_rgb([width as usize, height as usize], &rgb)
-        }
-        Decoder::Nokhwa => {
-            let pixel_count = width as usize * height as usize;
-            let mut rgba = vec![0u8; pixel_count * 4];
-            match nokhwa::utils::buf_yuyv422_to_rgb(yuyv, &mut rgba, true) {
-                Ok(()) => egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba),
-                Err(e) => {
-                    tracing::error!("nokhwa YUYV decode failed: {e}");
-                    egui::ColorImage::new([width as usize, height as usize], egui::Color32::BLACK)
-                }
-            }
-        }
+fn rgb_to_color32(rgb: &[u8], dst: &mut [egui::Color32]) {
+    let n = dst.len();
+    debug_assert!(rgb.len() >= n * 3);
+    let dst_bytes = bytemuck::cast_slice_mut::<egui::Color32, u8>(dst);
+    for i in 0..n {
+        dst_bytes[i * 4] = rgb[i * 3];
+        dst_bytes[i * 4 + 1] = rgb[i * 3 + 1];
+        dst_bytes[i * 4 + 2] = rgb[i * 3 + 2];
+        dst_bytes[i * 4 + 3] = 255;
     }
 }
 
@@ -1024,12 +1029,18 @@ impl GpuDecoder {
             // width*4 字节是真实 RGBA，其余是 padding。必须按行偏移（row * row_pitch）
             // 定位，每行只取 width 个像素，否则会把 padding 垃圾当像素读出来。
             let row_pitch = bytes_per_row as usize;
-            let mut pixels = Vec::with_capacity(pixel_count);
+            let mut pixels = vec![egui::Color32::BLACK; pixel_count];
+            let dst = bytemuck::cast_slice_mut::<egui::Color32, u8>(&mut pixels);
             for row in 0..height as usize {
                 let row_start = row * row_pitch;
+                let dst_row = row * width as usize * 4;
                 for col in 0..width as usize {
-                    let i = row_start + col * 4;
-                    pixels.push(egui::Color32::from_rgb(rgba[i], rgba[i + 1], rgba[i + 2]));
+                    let si = row_start + col * 4;
+                    let di = dst_row + col * 4;
+                    dst[di] = rgba[si];
+                    dst[di + 1] = rgba[si + 1];
+                    dst[di + 2] = rgba[si + 2];
+                    dst[di + 3] = 255;
                 }
             }
 

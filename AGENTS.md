@@ -27,12 +27,13 @@ src/
 ### 数据流
 
 ```
-摄像头 → [采集线程] YUYV 帧 → 解码器(YUYV→RGB) → SharedSwapBuffer → [UI 线程] 上传纹理 → egui 渲染
+摄像头 → [采集线程] YUYV 帧 → CameraCapture::decode() → Vec<Color32> → SharedSwapBuffer → [UI 线程] mem::take → 上传纹理 → egui 渲染
 ```
 
-- 采集线程在 `main.rs::start_camera()` 中 spawn，通过 `Arc<SharedSwapBuffer>` 双缓冲传递帧
+- 采集线程在 `main.rs::start_camera()` 中 spawn，通过 `SharedSwapBuffer` 双缓冲传递像素（move 语义，零拷贝）
 - 解码在采集线程完成（非 UI 线程），UI 只做纹理上传
-- 事件驱动重绘：新帧写入后调用 `egui_ctx.request_repaint()`
+- `CameraCapture` 内部复用 `rgb_buf`，避免每帧分配 RGB 中间缓冲
+- 事件驱动重绘：新帧写入后调用 `egui::request_repaint()`
 
 ### 解码器
 
@@ -53,9 +54,9 @@ GPU 解码路径：CPU 拆分 YUYV→Y/UV 纹理 → compute shader 解码 → s
 
 ### 关键线程安全设计
 
-- `SharedSwapBuffer`：双缓冲 + Mutex，写端在采集线程，读端在 UI 线程
+- `SharedSwapBuffer`：双缓冲 + Mutex，写端在采集线程，读端在 UI 线程，move 语义传递像素所有权
 - `CameraFpsCounter`：AtomicU32 帧计数 + Mutex<Instant> 时间窗口
-- `GpuDecoder`：由 `Arc<Mutex<Option<GpuDecoder>>>` 持有，采集线程加锁调用
+- `GpuDecoder`：由 `Arc<Mutex<Option<GpuDecoder>>>` 持有，仅 GPU 解码器时加锁
 
 ## 测试
 

@@ -11,7 +11,7 @@ use nokhwa::utils::{CameraIndex, RequestedFormat};
 mod camera;
 mod utilization;
 use camera::{
-    decode_yuyv_color_image, decode_yuyv_to_rgb_scalar, decode_yuyv_to_rgb_simd, CameraCapture,
+    decode_yuyv_to_rgb_scalar, decode_yuyv_to_rgb_simd, CameraCapture,
     Decoder, GpuDecoder, SharedInterFrameInterval, SharedSwapBuffer, TimestampedFrame,
 };
 use utilization::UtilizationSampler;
@@ -241,7 +241,6 @@ impl DeskHopMirrorApp {
             running.store(true, Ordering::SeqCst);
 
             let mut frame_count = 0u32;
-            let avx2 = cam.avx2_available();
 
             while running.load(Ordering::SeqCst) {
                 let t0 = Instant::now();
@@ -254,19 +253,19 @@ impl DeskHopMirrorApp {
                         let width = frame.width();
                         let height = frame.height();
 
-                        // 在采集线程完成 YUYV→RGB 解码，UI 线程只负责上传纹理。
-                        let color_image = if let Some(yuyv) = frame.raw_yuyv() {
-                            let decoder = Decoder::from_u8(decoder_shared.load(Ordering::Relaxed));
-                            let mut gpu = gpu_decoder.lock().unwrap();
-                            decode_yuyv_color_image(
-                                yuyv, width, height, decoder, &mut gpu, avx2,
-                            )
-                        } else {
-                            let rgb = frame.to_vec();
-                            egui::ColorImage::from_rgb(
-                                [width as usize, height as usize],
-                                &rgb,
-                            )
+                        let decoder = Decoder::from_u8(decoder_shared.load(Ordering::Relaxed));
+                        let pixels = {
+                            let mut gpu_guard = if decoder == Decoder::Gpu {
+                                Some(gpu_decoder.lock().unwrap())
+                            } else {
+                                None
+                            };
+                            let mut none = None;
+                            let gpu_opt: &mut Option<GpuDecoder> = match gpu_guard {
+                                Some(ref mut g) => &mut **g,
+                                None => &mut none,
+                            };
+                            cam.decode(&frame, decoder, gpu_opt)
                         };
 
                         frame_timing.record(FrameTiming {
@@ -280,13 +279,13 @@ impl DeskHopMirrorApp {
                         });
 
                         let timestamped = TimestampedFrame {
-                            color_image,
+                            pixels,
                             width,
                             height,
                             capture_time: Instant::now(),
                         };
 
-                        buffer.write(Arc::new(timestamped));
+                        buffer.write(timestamped);
                         // 事件驱动：写新帧后唤醒 UI 线程重绘，避免 UI 空转。
                         egui_ctx.request_repaint();
                     }
@@ -532,7 +531,7 @@ impl eframe::App for DeskHopMirrorApp {
         // 解码已在采集线程完成，UI 只做纹理上传。用 capture_time 去重：
         // UI 重绘频率可能高于相机帧率，相同帧不重复上传。
         if running && !self.paused {
-            if let Some(timestamped) = self.frame_buffer.read() {
+            if let Some(mut timestamped) = self.frame_buffer.read() {
                 if self.last_frame_capture != Some(timestamped.capture_time) {
                     self.last_frame_capture = Some(timestamped.capture_time);
 
@@ -543,15 +542,18 @@ impl eframe::App for DeskHopMirrorApp {
                     self.last_latency_ms =
                         Instant::now().duration_since(timestamped.capture_time).as_secs_f32() * 1000.0;
 
-                    let color_image = &timestamped.color_image;
+                    let color_image = egui::ColorImage {
+                        size: [width as usize, height as usize],
+                        pixels: std::mem::take(&mut timestamped.pixels),
+                    };
 
                     match &mut self.texture_handle {
                         Some(handle) => {
-                            handle.set(color_image.clone(), TextureOptions::LINEAR);
+                            handle.set(color_image, TextureOptions::LINEAR);
                         }
                         None => {
                             self.texture_handle = Some(
-                                ctx.load_texture("camera_frame", color_image.clone(), TextureOptions::LINEAR),
+                                ctx.load_texture("camera_frame", color_image, TextureOptions::LINEAR),
                             );
                             eprintln!("Texture created: {}x{}", width, height);
                         }
