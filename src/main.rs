@@ -26,6 +26,8 @@ struct DeskHopMirrorApp {
     inter_frame_interval: Arc<SharedInterFrameInterval>,
     resolution: (u32, u32),
     texture_handle: Option<egui::TextureHandle>,
+    gpu_display_tid: Option<egui::TextureId>,
+    gpu_texture_ids: [Option<egui::TextureId>; 2],
     decoder: Decoder,
     prev_decoder: Decoder,
     decoder_shared: Arc<AtomicU8>,
@@ -183,6 +185,8 @@ impl DeskHopMirrorApp {
             inter_frame_interval,
             resolution: (640, 480),
             texture_handle: None,
+            gpu_display_tid: None,
+            gpu_texture_ids: [None, None],
             decoder: Decoder::Scalar,
             prev_decoder: Decoder::Scalar,
             decoder_shared: Arc::new(AtomicU8::new(Decoder::Scalar.to_u8())),
@@ -254,18 +258,30 @@ impl DeskHopMirrorApp {
                         let height = frame.height();
 
                         let decoder = Decoder::from_u8(decoder_shared.load(Ordering::Relaxed));
-                        let pixels = {
-                            let mut gpu_guard = if decoder == Decoder::Gpu {
-                                Some(gpu_decoder.lock().unwrap())
+                        let (pixels, gpu_texture_index, gpu_textures_resized) = if decoder == Decoder::Gpu {
+                            let mut gpu_guard = gpu_decoder.lock().unwrap();
+                            if let Some(ref mut gpu_dec) = *gpu_guard {
+                                if !frame.raw_yuyv().is_empty() {
+                                    match gpu_dec.decode(frame.raw_yuyv(), width, height) {
+                                        Ok(result) => {
+                                            (result.pixels.unwrap_or_default(), result.texture_index, result.resized)
+                                        }
+                                        Err(_) => {
+                                            let mut px = vec![egui::Color32::BLACK; (width * height) as usize];
+                                            decode_yuyv_to_color32_scalar(frame.raw_yuyv(), &mut px, width as usize, height as usize);
+                                            (px, None, false)
+                                        }
+                                    }
+                                } else {
+                                    (vec![egui::Color32::BLACK; (width * height) as usize], None, false)
+                                }
                             } else {
-                                None
-                            };
+                                (vec![egui::Color32::BLACK; (width * height) as usize], None, false)
+                            }
+                        } else {
                             let mut none = None;
-                            let gpu_opt: &mut Option<GpuDecoder> = match gpu_guard {
-                                Some(ref mut g) => &mut **g,
-                                None => &mut none,
-                            };
-                            cam.decode(&frame, decoder, gpu_opt)
+                            let gpu_opt: &mut Option<GpuDecoder> = &mut none;
+                            (cam.decode(&frame, decoder, gpu_opt), None, false)
                         };
 
                         frame_timing.record(FrameTiming {
@@ -279,6 +295,8 @@ impl DeskHopMirrorApp {
                             width,
                             height,
                             capture_time: Instant::now(),
+                            gpu_texture_index,
+                            gpu_textures_resized,
                         };
 
                         buffer.write(timestamped);
@@ -332,6 +350,7 @@ impl DeskHopMirrorApp {
             self.prev_decoder = self.decoder;
             self.decoder_shared.store(self.decoder.to_u8(), Ordering::Relaxed);
             self.last_frame_capture = None;
+            self.gpu_display_tid = None;
         }
                 let label = if self.paused {
                     "Resume"
@@ -411,8 +430,13 @@ impl DeskHopMirrorApp {
     /// 主画布：相机画面充满可用区域（保持宽高比、居中），并叠加 HUD。
     fn draw_canvas(&mut self, ctx: &egui::Context) {
         let show_hud = self.show_hud;
-        let texture_id = self.texture_handle.as_ref().map(|h| h.id());
-        let img_size = self.texture_handle.as_ref().map(|h| h.size_vec2());
+        let texture_id = self.gpu_display_tid
+            .or_else(|| self.texture_handle.as_ref().map(|h| h.id()));
+        let img_size = if self.gpu_display_tid.is_some() {
+            Some(egui::vec2(self.resolution.0 as f32, self.resolution.1 as f32))
+        } else {
+            self.texture_handle.as_ref().map(|h| h.size_vec2())
+        };
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(egui::Color32::BLACK))
@@ -511,10 +535,26 @@ impl eframe::App for DeskHopMirrorApp {
             if let Some(render_state) = frame.wgpu_render_state() {
                 let mut gpu_opt = self.gpu_decoder.lock().unwrap();
                 if gpu_opt.is_none() {
-                    *gpu_opt = Some(GpuDecoder::new(
+                    let gpu_dec = GpuDecoder::new(
                         render_state.device.clone(),
                         render_state.queue.clone(),
-                    ));
+                        false,
+                    );
+                    let device = render_state.device.clone();
+                    let mut renderer = render_state.renderer.write();
+                    for i in 0..2 {
+                        let tex = gpu_dec.output_texture(i);
+                        let srgb_view = tex.create_view(&wgpu::TextureViewDescriptor {
+                            format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
+                            ..Default::default()
+                        });
+                        self.gpu_texture_ids[i] = Some(renderer.register_native_texture(
+                            &device,
+                            &srgb_view,
+                            wgpu::FilterMode::Linear,
+                        ));
+                    }
+                    *gpu_opt = Some(gpu_dec);
                 }
             }
         }
@@ -524,8 +564,7 @@ impl eframe::App for DeskHopMirrorApp {
         let running = self.camera_running.load(Ordering::SeqCst);
 
         // 仅在运行且未暂停时消费新帧并刷新画面（暂停即冻结最后一帧）。
-        // 解码已在采集线程完成，UI 只做纹理上传。用 capture_time 去重：
-        // UI 重绘频率可能高于相机帧率，相同帧不重复上传。
+        // 用 capture_time 去重：UI 重绘频率可能高于相机帧率，相同帧不重复处理。
         if running && !self.paused {
             if let Some(mut timestamped) = self.frame_buffer.read() {
                 if self.last_frame_capture != Some(timestamped.capture_time) {
@@ -538,20 +577,47 @@ impl eframe::App for DeskHopMirrorApp {
                     self.last_latency_ms =
                         Instant::now().duration_since(timestamped.capture_time).as_secs_f32() * 1000.0;
 
-                    let color_image = egui::ColorImage {
-                        size: [width as usize, height as usize],
-                        pixels: std::mem::take(&mut timestamped.pixels),
-                    };
-
-                    match &mut self.texture_handle {
-                        Some(handle) => {
-                            handle.set(color_image, TextureOptions::LINEAR);
+                    if let Some(idx) = timestamped.gpu_texture_index {
+                        if timestamped.gpu_textures_resized {
+                            if let Some(render_state) = frame.wgpu_render_state() {
+                                let gpu_guard = self.gpu_decoder.lock().unwrap();
+                                if let Some(ref gpu_dec) = *gpu_guard {
+                                    let device = render_state.device.clone();
+                                    let mut renderer = render_state.renderer.write();
+                                    for i in 0..2 {
+                                        let tex = gpu_dec.output_texture(i);
+                                        let srgb_view = tex.create_view(&wgpu::TextureViewDescriptor {
+                                            format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
+                                            ..Default::default()
+                                        });
+                                        self.gpu_texture_ids[i] = Some(renderer.register_native_texture(
+                                            &device,
+                                            &srgb_view,
+                                            wgpu::FilterMode::Linear,
+                                        ));
+                                    }
+                                }
+                            }
                         }
-                        None => {
-                            self.texture_handle = Some(
-                                ctx.load_texture("camera_frame", color_image, TextureOptions::LINEAR),
-                            );
-                            eprintln!("Texture created: {}x{}", width, height);
+                        self.gpu_display_tid = self.gpu_texture_ids[idx];
+                        self.texture_handle = None;
+                    } else if !timestamped.pixels.is_empty() {
+                        self.gpu_display_tid = None;
+                        let color_image = egui::ColorImage {
+                            size: [width as usize, height as usize],
+                            pixels: std::mem::take(&mut timestamped.pixels),
+                        };
+
+                        match &mut self.texture_handle {
+                            Some(handle) => {
+                                handle.set(color_image, TextureOptions::LINEAR);
+                            }
+                            None => {
+                                self.texture_handle = Some(
+                                    ctx.load_texture("camera_frame", color_image, TextureOptions::LINEAR),
+                                );
+                                eprintln!("Texture created: {}x{}", width, height);
+                            }
                         }
                     }
                 }
@@ -646,6 +712,7 @@ fn bench_single(seconds: f64, decoder: Decoder, res: Option<(u32, u32)>) -> Stri
         gpu = Some(GpuDecoder::new(
             std::sync::Arc::new(device),
             std::sync::Arc::new(queue),
+            true,
         ));
     }
 
