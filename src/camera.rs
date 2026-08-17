@@ -646,6 +646,7 @@ pub struct GpuDecoder {
     uv_data: Vec<u8>,
     y_padded: Vec<u8>,
     uv_padded: Vec<u8>,
+    swap_rb: bool,
 }
 
 const VS_SOURCE: &str = r#"
@@ -913,6 +914,7 @@ impl GpuDecoder {
             uv_data: Vec::new(),
             y_padded: Vec::new(),
             uv_padded: Vec::new(),
+            swap_rb: matches!(output_format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb),
         }
     }
 
@@ -1102,11 +1104,17 @@ impl GpuDecoder {
             // 定位，每行只取 width 个像素，否则会把 padding 垃圾当像素读出来。
             let row_pitch = bytes_per_row as usize;
             let mut pixels = Vec::with_capacity(pixel_count);
+            let swap = self.swap_rb;
             for row in 0..height as usize {
                 let row_start = row * row_pitch;
                 for col in 0..width as usize {
                     let i = row_start + col * 4;
-                    pixels.push(egui::Color32::from_rgb(rgba[i], rgba[i + 1], rgba[i + 2]));
+                    let (r, b) = if swap {
+                        (rgba[i + 2], rgba[i])
+                    } else {
+                        (rgba[i], rgba[i + 2])
+                    };
+                    pixels.push(egui::Color32::from_rgb(r, rgba[i + 1], b));
                 }
             }
 
