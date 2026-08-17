@@ -201,7 +201,7 @@ impl DeskHopMirrorApp {
             fullscreen: false,
             last_latency_ms: 0.0,
             hud_text: String::new(),
-            hud_last_update: Instant::now(),
+            hud_last_update: Instant::now() - std::time::Duration::from_millis(250),
             last_frame_capture: None,
             utilization: UtilizationSampler::new(),
             cpu_usage: 0.0,
@@ -469,7 +469,7 @@ impl DeskHopMirrorApp {
     /// 变化过快；展示的是原运行时日志打印的数据（格式/解码耗时/帧数等）。
     fn draw_hud(&mut self, ui: &egui::Ui, image_rect: egui::Rect) {
         let now = Instant::now();
-        if now.duration_since(self.hud_last_update).as_millis() >= 250 || self.hud_text.is_empty()
+        if now.duration_since(self.hud_last_update).as_millis() >= 250
         {
             let running = self.camera_running.load(Ordering::SeqCst);
             let (w, h) = self.resolution;
