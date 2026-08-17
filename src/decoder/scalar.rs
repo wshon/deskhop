@@ -45,54 +45,27 @@ pub fn decode_yuyv_to_color32_scalar(
         let r0 = ((c298_0 + 409 * e0 + 128) >> 8).clamp(0, 255) as u32;
         let g0 = ((c298_0 - 100 * d0 - 208 * e0 + 128) >> 8).clamp(0, 255) as u32;
         let b0 = ((c298_0 + 516 * d0 + 128) >> 8).clamp(0, 255) as u32;
-        pixels[dst_idx] = egui::Color32::from_rgba_premultiplied(r0 as u8, g0 as u8, b0 as u8, 255);
+        pixels[dst_idx] = egui::Color32::from_rgb(r0 as u8, g0 as u8, b0 as u8);
         dst_idx += 1;
 
         let r1 = ((c298_1 + 409 * e0 + 128) >> 8).clamp(0, 255) as u32;
         let g1 = ((c298_1 - 100 * d0 - 208 * e0 + 128) >> 8).clamp(0, 255) as u32;
         let b1 = ((c298_1 + 516 * d0 + 128) >> 8).clamp(0, 255) as u32;
-        pixels[dst_idx] = egui::Color32::from_rgba_premultiplied(r1 as u8, g1 as u8, b1 as u8, 255);
+        pixels[dst_idx] = egui::Color32::from_rgb(r1 as u8, g1 as u8, b1 as u8);
         dst_idx += 1;
 
         let r2 = ((c298_2 + 409 * e2 + 128) >> 8).clamp(0, 255) as u32;
         let g2 = ((c298_2 - 100 * d2 - 208 * e2 + 128) >> 8).clamp(0, 255) as u32;
         let b2 = ((c298_2 + 516 * d2 + 128) >> 8).clamp(0, 255) as u32;
-        pixels[dst_idx] = egui::Color32::from_rgba_premultiplied(r2 as u8, g2 as u8, b2 as u8, 255);
+        pixels[dst_idx] = egui::Color32::from_rgb(r2 as u8, g2 as u8, b2 as u8);
         dst_idx += 1;
 
         let r3 = ((c298_3 + 409 * e2 + 128) >> 8).clamp(0, 255) as u32;
         let g3 = ((c298_3 - 100 * d2 - 208 * e2 + 128) >> 8).clamp(0, 255) as u32;
         let b3 = ((c298_3 + 516 * d2 + 128) >> 8).clamp(0, 255) as u32;
-        pixels[dst_idx] = egui::Color32::from_rgba_premultiplied(r3 as u8, g3 as u8, b3 as u8, 255);
+        pixels[dst_idx] = egui::Color32::from_rgb(r3 as u8, g3 as u8, b3 as u8);
         dst_idx += 1;
     }
 
-    while dst_idx < pixel_count && src_idx + 4 <= src.len() {
-        let y0 = src[src_idx] as i32;
-        let u = src[src_idx + 1] as i32;
-        let y1 = src[src_idx + 2] as i32;
-        let v = src[src_idx + 3] as i32;
-        src_idx += 4;
-
-        let c298 = (y0 - 16) * 298;
-        let d = u - 128;
-        let e = v - 128;
-
-        let r = ((c298 + 409 * e + 128) >> 8).clamp(0, 255) as u32;
-        let g = ((c298 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u32;
-        let b = ((c298 + 516 * d + 128) >> 8).clamp(0, 255) as u32;
-        pixels[dst_idx] = egui::Color32::from_rgba_premultiplied(r as u8, g as u8, b as u8, 255);
-        dst_idx += 1;
-
-        if dst_idx >= pixel_count {
-            break;
-        }
-
-        let c2982 = (y1 - 16) * 298;
-        let r2 = ((c2982 + 409 * e + 128) >> 8).clamp(0, 255) as u32;
-        let g2 = ((c2982 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u32;
-        let b2 = ((c2982 + 516 * d + 128) >> 8).clamp(0, 255) as u32;
-        pixels[dst_idx] = egui::Color32::from_rgba_premultiplied(r2 as u8, g2 as u8, b2 as u8, 255);
-        dst_idx += 1;
-    }
+    super::decode_yuyv_tail(src, pixels, &mut src_idx, &mut dst_idx, pixel_count);
 }

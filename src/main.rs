@@ -17,7 +17,7 @@ use camera::{
 use decoder::{
     DecodeResult, Decoder, FrameDecoder,
 };
-use utilization::UtilizationSampler;
+use utilization::{process_cpu_seconds, UtilizationSampler};
 
 struct DeskHopMirrorApp {
     frame_buffer: Arc<SharedSwapBuffer>,
@@ -616,47 +616,6 @@ impl eframe::App for DeskHopMirrorApp {
 
         self.draw_canvas(ctx);
     }
-}
-
-/// 进程累计 CPU 时间（秒），用于基准模式计算 CPU 占用率。
-/// Windows 通过 GetProcessTimes 取内核+用户时间；其它平台返回 0。
-#[cfg(target_os = "windows")]
-fn process_cpu_seconds() -> f64 {
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct FileTime {
-        low: u32,
-        high: u32,
-    }
-    unsafe extern "system" {
-        fn GetCurrentProcess() -> *mut std::ffi::c_void;
-        fn GetProcessTimes(
-            process: *mut std::ffi::c_void,
-            creation: *mut FileTime,
-            exit: *mut FileTime,
-            kernel: *mut FileTime,
-            user: *mut FileTime,
-        ) -> i32;
-    }
-    unsafe {
-        let mut create = FileTime { low: 0, high: 0 };
-        let mut exit = FileTime { low: 0, high: 0 };
-        let mut kernel = FileTime { low: 0, high: 0 };
-        let mut user = FileTime { low: 0, high: 0 };
-        let h = GetCurrentProcess();
-        if GetProcessTimes(h, &mut create, &mut exit, &mut kernel, &mut user) != 0 {
-            let k = ((kernel.high as u64) << 32) | kernel.low as u64;
-            let u = ((user.high as u64) << 32) | user.low as u64;
-            (k + u) as f64 / 10_000_000.0
-        } else {
-            0.0
-        }
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn process_cpu_seconds() -> f64 {
-    0.0
 }
 
 /// 单解码器基准：采集 + 解码运行 `seconds` 秒，返回统计摘要。

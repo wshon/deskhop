@@ -6,6 +6,7 @@ pub use scalar::decode_yuyv_to_color32_scalar;
 pub use simd::decode_yuyv_to_color32_simd;
 pub use gpu::GpuDecoder;
 
+#[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Decoder {
     Nokhwa,
@@ -16,12 +17,7 @@ pub enum Decoder {
 
 impl Decoder {
     pub fn to_u8(self) -> u8 {
-        match self {
-            Self::Nokhwa => 0,
-            Self::Scalar => 1,
-            Self::Simd => 2,
-            Self::Gpu => 3,
-        }
+        self as u8
     }
 
     pub fn from_u8(v: u8) -> Self {
@@ -54,6 +50,44 @@ pub fn rgb_to_color32(rgb: &[u8], dst: &mut [egui::Color32]) {
         dst_bytes[i * 4 + 1] = rgb[i * 3 + 1];
         dst_bytes[i * 4 + 2] = rgb[i * 3 + 2];
         dst_bytes[i * 4 + 3] = 255;
+    }
+}
+
+/// 尾部宏像素解码：处理不足 4 个宏像素的剩余部分，scalar 和 SIMD 共用。
+pub fn decode_yuyv_tail(
+    src: &[u8],
+    pixels: &mut [egui::Color32],
+    src_idx: &mut usize,
+    dst_idx: &mut usize,
+    pixel_count: usize,
+) {
+    while *dst_idx < pixel_count && *src_idx + 4 <= src.len() {
+        let y0 = src[*src_idx] as i32;
+        let u = src[*src_idx + 1] as i32;
+        let y1 = src[*src_idx + 2] as i32;
+        let v = src[*src_idx + 3] as i32;
+        *src_idx += 4;
+
+        let c298 = (y0 - 16) * 298;
+        let d = u - 128;
+        let e = v - 128;
+
+        let r = ((c298 + 409 * e + 128) >> 8).clamp(0, 255) as u32;
+        let g = ((c298 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u32;
+        let b = ((c298 + 516 * d + 128) >> 8).clamp(0, 255) as u32;
+        pixels[*dst_idx] = egui::Color32::from_rgb(r as u8, g as u8, b as u8);
+        *dst_idx += 1;
+
+        if *dst_idx >= pixel_count {
+            break;
+        }
+
+        let c2982 = (y1 - 16) * 298;
+        let r2 = ((c2982 + 409 * e + 128) >> 8).clamp(0, 255) as u32;
+        let g2 = ((c2982 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u32;
+        let b2 = ((c2982 + 516 * d + 128) >> 8).clamp(0, 255) as u32;
+        pixels[*dst_idx] = egui::Color32::from_rgb(r2 as u8, g2 as u8, b2 as u8);
+        *dst_idx += 1;
     }
 }
 
@@ -102,43 +136,36 @@ impl FrameDecoder {
         let w = width as usize;
         let h = height as usize;
         let n = w * h;
+        if self.kind == Decoder::Gpu {
+            let gpu_dec = self.gpu.as_mut().expect("GPU decoder未初始化，请先调用 init_gpu()");
+            return match gpu_dec.decode(yuyv, width, height) {
+                Ok(result) => {
+                    if let Some(px) = result.pixels {
+                        DecodeResult::Pixels(px)
+                    } else if let Some(idx) = result.texture_index {
+                        DecodeResult::GpuTexture {
+                            texture_index: idx,
+                            resized: result.resized,
+                        }
+                    } else {
+                        DecodeResult::Pixels(vec![egui::Color32::BLACK; n])
+                    }
+                }
+                Err(_) => DecodeResult::Pixels(vec![egui::Color32::BLACK; n]),
+            };
+        }
+        let mut pixels = vec![egui::Color32::BLACK; n];
         match self.kind {
-            Decoder::Scalar => {
-                let mut pixels = vec![egui::Color32::BLACK; n];
-                decode_yuyv_to_color32_scalar(yuyv, &mut pixels, w, h);
-                DecodeResult::Pixels(pixels)
-            }
-            Decoder::Simd => {
-                let mut pixels = vec![egui::Color32::BLACK; n];
-                decode_yuyv_to_color32_simd(yuyv, &mut pixels, w, h);
-                DecodeResult::Pixels(pixels)
-            }
+            Decoder::Scalar => decode_yuyv_to_color32_scalar(yuyv, &mut pixels, w, h),
+            Decoder::Simd => decode_yuyv_to_color32_simd(yuyv, &mut pixels, w, h),
             Decoder::Nokhwa => {
-                let mut pixels = vec![egui::Color32::BLACK; n];
                 self.rgb_buf.resize(n * 3, 0);
                 let _ = nokhwa::utils::buf_yuyv422_to_rgb(yuyv, &mut self.rgb_buf, false);
                 rgb_to_color32(&self.rgb_buf, &mut pixels);
-                DecodeResult::Pixels(pixels)
             }
-            Decoder::Gpu => {
-                let gpu_dec = self.gpu.as_mut().expect("GPU decoder未初始化，请先调用 init_gpu()");
-                match gpu_dec.decode(yuyv, width, height) {
-                    Ok(result) => {
-                        if let Some(px) = result.pixels {
-                            DecodeResult::Pixels(px)
-                        } else if let Some(idx) = result.texture_index {
-                            DecodeResult::GpuTexture {
-                                texture_index: idx,
-                                resized: result.resized,
-                            }
-                        } else {
-                            DecodeResult::Pixels(vec![egui::Color32::BLACK; n])
-                        }
-                    }
-                    Err(_) => DecodeResult::Pixels(vec![egui::Color32::BLACK; n]),
-                }
-            }
+            _ => unreachable!(),
         }
+        DecodeResult::Pixels(pixels)
     }
 
     pub fn rgb_to_pixels(rgb: &[u8]) -> Vec<egui::Color32> {

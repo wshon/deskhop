@@ -11,19 +11,20 @@ pub struct GpuDecoder {
     queue: std::sync::Arc<wgpu::Queue>,
     compute_pipeline: wgpu::ComputePipeline,
     bind_group_layout: wgpu::BindGroupLayout,
-    yuyv_input: wgpu::Texture,
-    output_textures: [wgpu::Texture; 2],
     params_buffer: wgpu::Buffer,
-    staging_buffers: [wgpu::Buffer; 2],
+    readback_enabled: bool,
+    // Lazily created in resize() on first decode or resolution change
+    yuyv_input: Option<wgpu::Texture>,
+    output_textures: [Option<wgpu::Texture>; 2],
+    staging_buffers: [Option<wgpu::Buffer>; 2],
+    bind_groups: [Option<wgpu::BindGroup>; 2],
     pending: usize,
     ready: usize,
     initialized: bool,
-    bind_groups: [wgpu::BindGroup; 2],
     width: u32,
     height: u32,
     yuyv_padded: Vec<u8>,
     readback_bytes_per_row: u64,
-    readback_enabled: bool,
 }
 
 const CS_SOURCE: &str = r#"
@@ -130,22 +131,6 @@ impl GpuDecoder {
             cache: None,
         });
 
-        let yuyv_input = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("YUYV input texture"),
-            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-
-        let output_textures = [
-            Self::create_output_texture(&device, "YUV output A", 1, 1),
-            Self::create_output_texture(&device, "YUV output B", 1, 1),
-        ];
-
         let params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("YUV decode params"),
             size: 16,
@@ -153,64 +138,24 @@ impl GpuDecoder {
             mapped_at_creation: false,
         });
 
-        let staging_buffers = [
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("YUV readback A"),
-                size: 0,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("YUV readback B"),
-                size: 0,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-        ];
-
-        let yuyv_view = yuyv_input.create_view(&wgpu::TextureViewDescriptor::default());
-        let out_view_0 = output_textures[0].create_view(&wgpu::TextureViewDescriptor::default());
-        let out_view_1 = output_textures[1].create_view(&wgpu::TextureViewDescriptor::default());
-
-        let bind_groups = [
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("YUV decode bind group 0"),
-                layout: &bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&yuyv_view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: params_buffer.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&out_view_0) },
-                ],
-            }),
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("YUV decode bind group 1"),
-                layout: &bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&yuyv_view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: params_buffer.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&out_view_1) },
-                ],
-            }),
-        ];
-
         Self {
             device,
             queue,
             compute_pipeline,
             bind_group_layout,
-            yuyv_input,
-            output_textures,
             params_buffer,
-            staging_buffers,
+            readback_enabled,
+            yuyv_input: None,
+            output_textures: [None, None],
+            staging_buffers: [None, None],
+            bind_groups: [None, None],
             pending: 0,
             ready: 1,
             initialized: false,
-            bind_groups,
             width: 0,
             height: 0,
             yuyv_padded: Vec::new(),
             readback_bytes_per_row: 0,
-            readback_enabled,
         }
     }
 
@@ -229,6 +174,25 @@ impl GpuDecoder {
         })
     }
 
+    fn create_bind_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        yuyv_view: &wgpu::TextureView,
+        params_buffer: &wgpu::Buffer,
+        out_view: &wgpu::TextureView,
+        label: &str,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(yuyv_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: params_buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(out_view) },
+            ],
+        })
+    }
+
     pub fn decode(
         &mut self,
         yuyv: &[u8],
@@ -240,8 +204,9 @@ impl GpuDecoder {
             self.resize(width, height)?;
         }
 
+        let yuyv_input = self.yuyv_input.as_ref().unwrap();
         let yuyv_row_bytes = (width * 2) as usize;
-        let yuyv_row_stride = (yuyv_row_bytes.div_ceil(256) * 256) as usize;
+        let yuyv_row_stride = yuyv_row_bytes.div_ceil(256) * 256;
 
         for row in 0..height as usize {
             let src_start = row * yuyv_row_bytes;
@@ -253,7 +218,7 @@ impl GpuDecoder {
         let macro_width = width / 2;
         self.queue.write_texture(
             wgpu::ImageCopyTexture {
-                texture: &self.yuyv_input,
+                texture: yuyv_input,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -281,20 +246,20 @@ impl GpuDecoder {
                 timestamp_writes: None,
             });
             compute_pass.set_pipeline(&self.compute_pipeline);
-            compute_pass.set_bind_group(0, &self.bind_groups[self.pending], &[]);
+            compute_pass.set_bind_group(0, self.bind_groups[self.pending].as_ref().unwrap(), &[]);
             compute_pass.dispatch_workgroups(macro_width.div_ceil(16), height.div_ceil(8), 1);
         }
 
         if self.readback_enabled {
             encoder.copy_texture_to_buffer(
                 wgpu::ImageCopyTexture {
-                    texture: &self.output_textures[self.pending],
+                    texture: self.output_textures[self.pending].as_ref().unwrap(),
                     mip_level: 0,
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
                 },
                 wgpu::ImageCopyBuffer {
-                    buffer: &self.staging_buffers[self.pending],
+                    buffer: self.staging_buffers[self.pending].as_ref().unwrap(),
                     layout: wgpu::ImageDataLayout {
                         offset: 0,
                         bytes_per_row: Some(self.readback_bytes_per_row as u32),
@@ -311,14 +276,14 @@ impl GpuDecoder {
 
         self.queue.submit(std::iter::once(encoder.finish()));
 
-        let prev = self.ready;
-        self.ready = self.pending;
-        self.pending = prev;
+        std::mem::swap(&mut self.ready, &mut self.pending);
 
         if self.readback_enabled && self.initialized {
             let done = std::sync::Arc::new(AtomicBool::new(false));
             let done_clone = done.clone();
-            self.staging_buffers[prev]
+            self.staging_buffers[self.pending]
+                .as_ref()
+                .unwrap()
                 .slice(..)
                 .map_async(wgpu::MapMode::Read, move |_| {
                     done_clone.store(true, Ordering::Relaxed);
@@ -332,8 +297,13 @@ impl GpuDecoder {
                 std::thread::yield_now();
             }
 
-            let rgba = self.staging_buffers[prev].slice(..).get_mapped_range().to_vec();
-            self.staging_buffers[prev].unmap();
+            let rgba = self.staging_buffers[self.pending]
+                .as_ref()
+                .unwrap()
+                .slice(..)
+                .get_mapped_range()
+                .to_vec();
+            self.staging_buffers[self.pending].as_ref().unwrap().unmap();
 
             let pixel_count = (width * height) as usize;
             let row_pitch = self.readback_bytes_per_row as usize;
@@ -380,9 +350,9 @@ impl GpuDecoder {
 
         let macro_width = width / 2;
         let yuyv_row_bytes = (width * 2) as usize;
-        let yuyv_row_stride = (yuyv_row_bytes.div_ceil(256) * 256) as usize;
+        let yuyv_row_stride = yuyv_row_bytes.div_ceil(256) * 256;
 
-        self.yuyv_input = self.device.create_texture(&wgpu::TextureDescriptor {
+        self.yuyv_input = Some(self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("YUYV input texture"),
             size: wgpu::Extent3d {
                 width: macro_width,
@@ -395,32 +365,32 @@ impl GpuDecoder {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
-        });
+        }));
 
         self.output_textures = [
-            Self::create_output_texture(&self.device, "YUV output A", width, height),
-            Self::create_output_texture(&self.device, "YUV output B", width, height),
+            Some(Self::create_output_texture(&self.device, "YUV output A", width, height)),
+            Some(Self::create_output_texture(&self.device, "YUV output B", width, height)),
         ];
         for tex in &self.output_textures {
-            assert!(tex.usage().contains(wgpu::TextureUsages::STORAGE_BINDING));
+            assert!(tex.as_ref().unwrap().usage().contains(wgpu::TextureUsages::STORAGE_BINDING));
         }
 
         self.readback_bytes_per_row = ((width * 4).div_ceil(256) * 256) as u64;
         let staging_size = self.readback_bytes_per_row * height as u64;
 
         self.staging_buffers = [
-            self.device.create_buffer(&wgpu::BufferDescriptor {
+            Some(self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("YUV readback A"),
                 size: staging_size,
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
-            }),
-            self.device.create_buffer(&wgpu::BufferDescriptor {
+            })),
+            Some(self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("YUV readback B"),
                 size: staging_size,
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
-            }),
+            })),
         ];
 
         let yuyv_padded_len = yuyv_row_stride * height as usize;
@@ -435,35 +405,19 @@ impl GpuDecoder {
         params_data[4..8].copy_from_slice(&height.to_le_bytes());
         self.queue.write_buffer(&self.params_buffer, 0, &params_data);
 
-        let yuyv_view = self.yuyv_input.create_view(&wgpu::TextureViewDescriptor::default());
-        let out_view_0 = self.output_textures[0].create_view(&wgpu::TextureViewDescriptor::default());
-        let out_view_1 = self.output_textures[1].create_view(&wgpu::TextureViewDescriptor::default());
+        let yuyv_view = self.yuyv_input.as_ref().unwrap().create_view(&wgpu::TextureViewDescriptor::default());
+        let out_view_0 = self.output_textures[0].as_ref().unwrap().create_view(&wgpu::TextureViewDescriptor::default());
+        let out_view_1 = self.output_textures[1].as_ref().unwrap().create_view(&wgpu::TextureViewDescriptor::default());
 
         self.bind_groups = [
-            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("YUV decode bind group 0"),
-                layout: &self.bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&yuyv_view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: self.params_buffer.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&out_view_0) },
-                ],
-            }),
-            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("YUV decode bind group 1"),
-                layout: &self.bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&yuyv_view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: self.params_buffer.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&out_view_1) },
-                ],
-            }),
+            Some(Self::create_bind_group(&self.device, &self.bind_group_layout, &yuyv_view, &self.params_buffer, &out_view_0, "YUV decode bind group 0")),
+            Some(Self::create_bind_group(&self.device, &self.bind_group_layout, &yuyv_view, &self.params_buffer, &out_view_1, "YUV decode bind group 1")),
         ];
 
         Ok(())
     }
 
     pub fn output_texture(&self, index: usize) -> &wgpu::Texture {
-        &self.output_textures[index]
+        self.output_textures[index].as_ref().expect("GPU resources not initialized")
     }
 }

@@ -61,7 +61,7 @@ impl UtilizationSampler {
 }
 
 #[cfg(target_os = "windows")]
-fn process_cpu_seconds() -> f64 {
+pub fn process_cpu_seconds() -> f64 {
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct FileTime {
@@ -174,6 +174,11 @@ impl Drop for GpuQuery {
             let _ = PdhCloseQuery(self.h_query);
         }
     }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn process_cpu_seconds() -> f64 {
+    0.0
 }
 
 #[cfg(not(target_os = "windows"))]

@@ -111,66 +111,39 @@ unsafe fn decode_yuyv_to_color32_avx2(
         let r_lo = _mm256_castsi256_si128(r_c);
         let g_lo = _mm256_castsi256_si128(g_c);
         let b_lo = _mm256_castsi256_si128(b_c);
-        *dst_ptr.add(0) = egui::Color32::from_rgba_premultiplied(
+        *dst_ptr.add(0) = egui::Color32::from_rgb(
             _mm_extract_epi32(r_lo, 0) as u8, _mm_extract_epi32(g_lo, 0) as u8,
-            _mm_extract_epi32(b_lo, 0) as u8, 255);
-        *dst_ptr.add(1) = egui::Color32::from_rgba_premultiplied(
+            _mm_extract_epi32(b_lo, 0) as u8);
+        *dst_ptr.add(1) = egui::Color32::from_rgb(
             _mm_extract_epi32(r_lo, 1) as u8, _mm_extract_epi32(g_lo, 1) as u8,
-            _mm_extract_epi32(b_lo, 1) as u8, 255);
-        *dst_ptr.add(2) = egui::Color32::from_rgba_premultiplied(
+            _mm_extract_epi32(b_lo, 1) as u8);
+        *dst_ptr.add(2) = egui::Color32::from_rgb(
             _mm_extract_epi32(r_lo, 2) as u8, _mm_extract_epi32(g_lo, 2) as u8,
-            _mm_extract_epi32(b_lo, 2) as u8, 255);
-        *dst_ptr.add(3) = egui::Color32::from_rgba_premultiplied(
+            _mm_extract_epi32(b_lo, 2) as u8);
+        *dst_ptr.add(3) = egui::Color32::from_rgb(
             _mm_extract_epi32(r_lo, 3) as u8, _mm_extract_epi32(g_lo, 3) as u8,
-            _mm_extract_epi32(b_lo, 3) as u8, 255);
+            _mm_extract_epi32(b_lo, 3) as u8);
 
         let r_hi = _mm256_extracti128_si256(r_c, 1);
         let g_hi = _mm256_extracti128_si256(g_c, 1);
         let b_hi = _mm256_extracti128_si256(b_c, 1);
-        *dst_ptr.add(4) = egui::Color32::from_rgba_premultiplied(
+        *dst_ptr.add(4) = egui::Color32::from_rgb(
             _mm_extract_epi32(r_hi, 0) as u8, _mm_extract_epi32(g_hi, 0) as u8,
-            _mm_extract_epi32(b_hi, 0) as u8, 255);
-        *dst_ptr.add(5) = egui::Color32::from_rgba_premultiplied(
+            _mm_extract_epi32(b_hi, 0) as u8);
+        *dst_ptr.add(5) = egui::Color32::from_rgb(
             _mm_extract_epi32(r_hi, 1) as u8, _mm_extract_epi32(g_hi, 1) as u8,
-            _mm_extract_epi32(b_hi, 1) as u8, 255);
-        *dst_ptr.add(6) = egui::Color32::from_rgba_premultiplied(
+            _mm_extract_epi32(b_hi, 1) as u8);
+        *dst_ptr.add(6) = egui::Color32::from_rgb(
             _mm_extract_epi32(r_hi, 2) as u8, _mm_extract_epi32(g_hi, 2) as u8,
-            _mm_extract_epi32(b_hi, 2) as u8, 255);
-        *dst_ptr.add(7) = egui::Color32::from_rgba_premultiplied(
+            _mm_extract_epi32(b_hi, 2) as u8);
+        *dst_ptr.add(7) = egui::Color32::from_rgb(
             _mm_extract_epi32(r_hi, 3) as u8, _mm_extract_epi32(g_hi, 3) as u8,
-            _mm_extract_epi32(b_hi, 3) as u8, 255);
+            _mm_extract_epi32(b_hi, 3) as u8);
 
         dst_idx += 8;
     }
 
-    while dst_idx < pixel_count && src_idx + 4 <= src.len() {
-        let y0 = src[src_idx] as i32;
-        let u = src[src_idx + 1] as i32;
-        let y1 = src[src_idx + 2] as i32;
-        let v = src[src_idx + 3] as i32;
-        src_idx += 4;
-
-        let c298 = (y0 - 16) * 298;
-        let d = u - 128;
-        let e = v - 128;
-
-        let r = ((c298 + 409 * e + 128) >> 8).clamp(0, 255) as u32;
-        let g = ((c298 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u32;
-        let b = ((c298 + 516 * d + 128) >> 8).clamp(0, 255) as u32;
-        pixels[dst_idx] = egui::Color32::from_rgba_premultiplied(r as u8, g as u8, b as u8, 255);
-        dst_idx += 1;
-
-        if dst_idx >= pixel_count {
-            break;
-        }
-
-        let c2982 = (y1 - 16) * 298;
-        let r2 = ((c2982 + 409 * e + 128) >> 8).clamp(0, 255) as u32;
-        let g2 = ((c2982 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u32;
-        let b2 = ((c2982 + 516 * d + 128) >> 8).clamp(0, 255) as u32;
-        pixels[dst_idx] = egui::Color32::from_rgba_premultiplied(r2 as u8, g2 as u8, b2 as u8, 255);
-        dst_idx += 1;
-    }
+    super::decode_yuyv_tail(src, pixels, &mut src_idx, &mut dst_idx, pixel_count);
 
     if dst_idx < pixel_count {
         panic!(
