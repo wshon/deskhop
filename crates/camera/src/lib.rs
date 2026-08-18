@@ -1,5 +1,5 @@
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 use nokhwa::utils::{CameraIndex, RequestedFormat};
@@ -20,6 +20,7 @@ pub struct CameraCapture {
     camera: Camera,
     width: u32,
     height: u32,
+    frame_interval: Duration,
 }
 
 impl CameraCapture {
@@ -55,6 +56,11 @@ impl CameraCapture {
             camera,
             width,
             height,
+            frame_interval: if format.frame_rate() > 0 {
+                Duration::from_secs_f64(1.0 / format.frame_rate() as f64)
+            } else {
+                Duration::from_millis(33)
+            },
         })
     }
 
@@ -63,10 +69,7 @@ impl CameraCapture {
     }
 
     pub fn next_frame(&mut self) -> Result<Frame, CameraError> {
-        let buffer = self
-            .camera
-            .frame()
-            .map_err(|e| CameraError::FrameError(e.to_string()))?;
+        let buffer = self.fresh_buffer()?;
         let res = buffer.resolution();
         let width = res.width_x;
         let height = res.height_y;
@@ -103,6 +106,36 @@ impl CameraCapture {
                 height: img.height(),
                 rgb_data: img.to_vec(),
             })
+        }
+    }
+
+    /// MediaFoundation 的 ReadSample 同步返回"最旧"样本：一旦消费慢于生产
+    /// （解码超时、启动积压等），SourceReader 队列会积压且延迟只增不减。
+    /// 这里用样本的采集时间戳（MF 提供的近似壁钟时间）判断帧龄，跳过明显
+    /// 滞后的帧，直到取到新鲜的帧为止。
+    fn fresh_buffer(&mut self) -> Result<nokhwa::Buffer, CameraError> {
+        const MAX_SKIPS_PER_READ: u32 = 20;
+        let stale_after = Duration::from_secs_f64(self.frame_interval.as_secs_f64() * 2.5);
+        let mut skipped = 0u32;
+        loop {
+            let buffer = self
+                .camera
+                .frame()
+                .map_err(|e| CameraError::FrameError(e.to_string()))?;
+            if let Some(ts) = buffer.capture_timestamp() {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default();
+                let age = now.saturating_sub(ts);
+                if age > stale_after && skipped < MAX_SKIPS_PER_READ {
+                    skipped += 1;
+                    if skipped <= 2 {
+                        eprintln!("Dropping stale frame (age {age:?} > {stale_after:?})");
+                    }
+                    continue;
+                }
+            }
+            return Ok(buffer);
         }
     }
 }

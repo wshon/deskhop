@@ -9,6 +9,10 @@ members = [
     "crates/camera",
 ]
 
+# 本地修补 nokhwa 的 MF 绑定：SourceReader 启用 MF_LOW_LATENCY 低延迟模式。
+[patch.crates-io]
+nokhwa-bindings-windows = { path = "vendor/nokhwa-bindings-windows" }
+
 [dependencies]
 egui = "0.29"
 eframe = { version = "0.29", default-features = false, features = ["wgpu"] }

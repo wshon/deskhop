@@ -276,6 +276,7 @@ impl DeskHopMirrorApp {
 
                         let mut fd = frame_decoder.lock().unwrap();
                         fd.set_kind(Decoder::from_u8(decoder_shared.load(Ordering::Relaxed)));
+                        let t_decode = Instant::now();
                         let result = if !frame.raw_yuyv().is_empty() {
                             fd.decode_yuyv(frame.raw_yuyv(), width, height)
                         } else {
@@ -291,7 +292,7 @@ impl DeskHopMirrorApp {
 
                         frame_timing.record(FrameTiming {
                             format: if !frame.raw_yuyv().is_empty() { "YUYV" } else { "RGB" },
-                            decode_ms: t0.elapsed().as_secs_f32() * 1000.0,
+                            decode_ms: t_decode.elapsed().as_secs_f32() * 1000.0,
                             frame_count: frame_count as u64,
                         });
 
@@ -299,7 +300,8 @@ impl DeskHopMirrorApp {
                             pixels,
                             width,
                             height,
-                            capture_time: Instant::now(),
+                            // 取帧开始时刻，端到端延迟包含 MF 排队/采集等待。
+                            capture_time: t0,
                             gpu_texture_index,
                             gpu_textures_resized,
                         };
@@ -616,7 +618,7 @@ impl DeskHopMirrorApp {
             self.cpu_usage = cpu;
             self.gpu_usage = gpu;
             self.hud_text = format!(
-                "Resolution: {}x{}\nFormat: {}\nCamera FPS: {}\nUI FPS: {:.1}\nDecode: {:.1} ms\nFrame interval: {:.1} ms\nLatency: {:.1} ms\nFrames: {}\nDecoder: {}\nCPU: {:.0}%  GPU: {:.0}%\nState: {}",
+                "Resolution: {}x{}\nFormat: {}\nCamera FPS: {}\nUI FPS: {:.1}\nDecode: {:.1} ms\nFrame interval: {:.1} ms\nE2E latency: {:.1} ms\nFrames: {}\nDecoder: {}\nCPU: {:.0}%  GPU: {:.0}%\nState: {}",
                 w,
                 h,
                 timing.format,
@@ -713,6 +715,8 @@ impl eframe::App for DeskHopMirrorApp {
                     let height = timestamped.height;
                     self.resolution = (width, height);
                     self.ui_fps_counter.tick();
+                    // capture_time 为取帧开始时刻，因此该值即端到端延迟
+                    // （MF 排队 + 解码 + 缓冲 + UI 调度 + 上传/渲染）。
                     self.last_latency_ms =
                         Instant::now().duration_since(timestamped.capture_time).as_secs_f32() * 1000.0;
 
