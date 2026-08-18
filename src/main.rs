@@ -169,6 +169,15 @@ fn fit_keep_aspect(avail: Vec2, image: Vec2) -> Vec2 {
     (image * scale).min(avail)
 }
 
+/// 无可靠采集时间戳时估计"拍到→显示"延迟：取帧阻塞结束后即最新帧送达
+/// 时刻，用它替代采集时刻（误差为驱动送达延迟，通常几毫秒到几十毫秒）。
+fn latency_estimate(frame: &TimestampedFrame) -> f32 {
+    Instant::now()
+        .saturating_duration_since(frame.capture_time + frame.read_elapsed)
+        .as_secs_f32()
+        * 1000.0
+}
+
 /// 命令 ID：工具栏和右键菜单通过统一的命令路由执行动作。
 #[derive(Clone, Copy, PartialEq)]
 enum CmdId {
@@ -300,8 +309,9 @@ impl DeskHopMirrorApp {
                             pixels,
                             width,
                             height,
-                            // 取帧开始时刻，端到端延迟包含 MF 排队/采集等待。
                             capture_time: t0,
+                            capture_ts: frame.capture_ts(),
+                            read_elapsed: frame.read_elapsed(),
                             gpu_texture_index,
                             gpu_textures_resized,
                         };
@@ -715,10 +725,23 @@ impl eframe::App for DeskHopMirrorApp {
                     let height = timestamped.height;
                     self.resolution = (width, height);
                     self.ui_fps_counter.tick();
-                    // capture_time 为取帧开始时刻，因此该值即端到端延迟
-                    // （MF 排队 + 解码 + 缓冲 + UI 调度 + 上传/渲染）。
-                    self.last_latency_ms =
-                        Instant::now().duration_since(timestamped.capture_time).as_secs_f32() * 1000.0;
+                    // 优先用 MF 样本时间戳算"拍到→显示"真实延迟；但部分驱动
+                    // 的样本时间戳基于 QPC 时钟（未来时间/恒偏差），不可信时
+                    // 用"请求时刻 + 取帧阻塞耗时"估计采集时刻。
+                    self.last_latency_ms = match timestamped.capture_ts {
+                        Some(ts) => {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default();
+                            let age = now.saturating_sub(ts);
+                            if now >= ts && age.as_millis() < 1000 {
+                                age.as_secs_f32() * 1000.0
+                            } else {
+                                latency_estimate(&timestamped)
+                            }
+                        }
+                        None => latency_estimate(&timestamped),
+                    };
 
                     if let Some(idx) = timestamped.gpu_texture_index {
                         if timestamped.gpu_textures_resized {
