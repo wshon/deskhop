@@ -211,11 +211,16 @@ impl GpuDecoder {
         let yuyv_row_bytes = (width * 2) as usize;
         let yuyv_row_stride = yuyv_row_bytes.div_ceil(256) * 256;
 
-        for row in 0..height as usize {
-            let src_start = row * yuyv_row_bytes;
-            let dst_start = row * yuyv_row_stride;
-            self.yuyv_padded[dst_start..dst_start + yuyv_row_bytes]
-                .copy_from_slice(&yuyv[src_start..src_start + yuyv_row_bytes]);
+        // 优化：当行已对齐时，整体拷贝比逐行拷贝更快
+        if yuyv_row_bytes == yuyv_row_stride {
+            self.yuyv_padded[..yuyv.len()].copy_from_slice(yuyv);
+        } else {
+            for row in 0..height as usize {
+                let src_start = row * yuyv_row_bytes;
+                let dst_start = row * yuyv_row_stride;
+                self.yuyv_padded[dst_start..dst_start + yuyv_row_bytes]
+                    .copy_from_slice(&yuyv[src_start..src_start + yuyv_row_bytes]);
+            }
         }
 
         let macro_width = (width / 2).max(1);
