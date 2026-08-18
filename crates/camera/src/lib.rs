@@ -65,7 +65,12 @@ impl CameraCapture {
     }
 
     pub fn next_frame(&mut self) -> Result<Frame, CameraError> {
-        let buffer = self.fresh_buffer()?;
+        let t = Instant::now();
+        let buffer = self
+            .camera
+            .frame()
+            .map_err(|e| CameraError::FrameError(e.to_string()))?;
+        self.read_elapsed = t.elapsed();
         let capture_ts = buffer.capture_timestamp();
         let read_elapsed = self.read_elapsed;
         let res = buffer.resolution();
@@ -108,35 +113,6 @@ impl CameraCapture {
                 capture_ts,
                 read_elapsed,
             })
-        }
-    }
-
-    /// MF 的 ReadSample 是同步拉取，且总是返回最旧样本：消费慢于生产
-    /// （解码超时、启动积压等）时队列积压，延迟只增不减。队列排空时
-    /// ReadSample 会阻塞约一个帧间隔；几乎立即返回则说明队列里还有更新
-    /// 的样本——丢弃当前帧继续拉，直到阻塞（拿到最新帧）或达到跳帧上限。
-    fn fresh_buffer(&mut self) -> Result<nokhwa::Buffer, CameraError> {
-        const MAX_SKIPS_PER_READ: u32 = 20;
-        // 积压时读返回 <1ms；正常阻塞读至少一个帧间隔（30fps≈33ms）。
-        // 固定阈值不依赖驱动报告的帧率（UVC 驱动常报告错误值）。
-        const FAST_READ: Duration = Duration::from_millis(5);
-        let mut skipped = 0u32;
-        loop {
-            let t = Instant::now();
-            let buffer = self
-                .camera
-                .frame()
-                .map_err(|e| CameraError::FrameError(e.to_string()))?;
-            let elapsed = t.elapsed();
-            self.read_elapsed = elapsed;
-            if elapsed < FAST_READ && skipped < MAX_SKIPS_PER_READ {
-                skipped += 1;
-                if skipped <= 2 {
-                    eprintln!("Dropping backlogged frame (read took {elapsed:?} < {FAST_READ:?})");
-                }
-                continue;
-            }
-            return Ok(buffer);
         }
     }
 }
@@ -185,33 +161,93 @@ impl Frame {
     }
 }
 
-/// 运行期统计：min / avg / max（毫秒）。生产线程 push，UI 线程读取。
-#[derive(Clone, Copy, Default)]
+/// 运行期统计：min / avg / max / RT（毫秒），基于最近 `WINDOW` 帧的
+/// 滑动窗口——偶发尖峰滚出窗口即消失，avg 反映当前状态而非全生命周期。
+/// 生产线程 push，UI 线程读取。
+#[derive(Clone)]
 pub struct Stats {
-    count: u64,
+    buf: Vec<f32>,
+    head: usize,
+    /// 累计样本数（区分窗口未填满与已满）。
+    total: u64,
+    last_ms: f32,
     min_ms: f32,
-    sum_ms: f32,
     max_ms: f32,
+    sum_ms: f64,
 }
 
+/// 窗口帧数：30fps 下约 10 秒，60fps 下约 5 秒。
+const WINDOW: usize = 300;
+
 impl Stats {
+    pub fn new(window: usize) -> Self {
+        Self {
+            buf: vec![0.0; window.max(1)],
+            head: 0,
+            total: 0,
+            last_ms: 0.0,
+            min_ms: 0.0,
+            max_ms: 0.0,
+            sum_ms: 0.0,
+        }
+    }
+
     pub fn push(&mut self, ms: f32) {
-        if self.count == 0 || ms < self.min_ms {
+        self.last_ms = ms;
+        let n = self.buf.len();
+        // 窗口未满时 head 处是占位 0.0，减掉无影响，统一处理。
+        let evicted = self.buf[self.head];
+        let full = self.total >= n as u64;
+        self.buf[self.head] = ms;
+        self.head = (self.head + 1) % n;
+        self.total += 1;
+        self.sum_ms += (ms - evicted) as f64;
+        // 被淘汰值若是当前极值，先写新值再重扫，避免扫到已淘汰样本。
+        if full && (evicted == self.min_ms || evicted == self.max_ms) {
+            self.recompute_extrema();
+        }
+        if self.total == 1 || ms < self.min_ms {
             self.min_ms = ms;
         }
         if ms > self.max_ms {
             self.max_ms = ms;
         }
-        self.sum_ms += ms;
-        self.count += 1;
+    }
+
+    /// 窗口内样本数（未填满时等于累计数）。
+    fn filled(&self) -> usize {
+        self.total.min(self.buf.len() as u64) as usize
+    }
+
+    fn recompute_extrema(&mut self) {
+        let n = self.buf.len();
+        let filled = self.filled();
+        let start = (self.head + n - filled) % n;
+        let mut min = f32::MAX;
+        let mut max = f32::MIN;
+        for i in 0..filled {
+            let v = self.buf[(start + i) % n];
+            if v < min {
+                min = v;
+            }
+            if v > max {
+                max = v;
+            }
+        }
+        self.min_ms = min;
+        self.max_ms = max;
     }
 
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self::new(self.buf.len());
     }
 
     pub fn count(&self) -> u64 {
-        self.count
+        self.total
+    }
+
+    pub fn last_ms(&self) -> f32 {
+        self.last_ms
     }
 
     pub fn min_ms(&self) -> f32 {
@@ -219,8 +255,9 @@ impl Stats {
     }
 
     pub fn avg_ms(&self) -> f32 {
-        if self.count > 0 {
-            self.sum_ms / self.count as f32
+        let filled = self.filled();
+        if filled > 0 {
+            (self.sum_ms / filled as f64) as f32
         } else {
             0.0
         }
@@ -228,6 +265,12 @@ impl Stats {
 
     pub fn max_ms(&self) -> f32 {
         self.max_ms
+    }
+}
+
+impl Default for Stats {
+    fn default() -> Self {
+        Self::new(WINDOW)
     }
 }
 
@@ -260,7 +303,7 @@ impl SharedInterFrameInterval {
     }
 
     pub fn stats(&self) -> Stats {
-        self.inner.lock().unwrap().stats
+        self.inner.lock().unwrap().stats.clone()
     }
 
     pub fn reset(&self) {
@@ -324,4 +367,52 @@ pub struct TimestampedFrame {
     pub read_elapsed: Duration,
     pub gpu_texture_index: Option<usize>,
     pub gpu_textures_resized: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Stats;
+
+    #[test]
+    fn stats_window_avg_matches_direct_sum() {
+        let mut s = Stats::new(16);
+        let mut sum = 0.0f64;
+        for i in 1..=100_000u64 {
+            let x = (i % 97) as f32 * 0.5 + 10.0;
+            s.push(x);
+            sum += x as f64;
+            let filled = i.min(16);
+            if i > 16 {
+                let evicted = ((i - 16) % 97) as f32 * 0.5 + 10.0;
+                sum -= evicted as f64;
+            }
+            let expected = (sum / filled as f64) as f32;
+            assert!((s.avg_ms() - expected).abs() < 1e-3, "i={i}");
+        }
+    }
+
+    #[test]
+    fn stats_window_slides_out_spikes() {
+        let mut s = Stats::new(4);
+        for x in [1.0, 2.0, 3.0, 4.0] {
+            s.push(x);
+        }
+        assert_eq!(s.min_ms(), 1.0);
+        assert_eq!(s.max_ms(), 4.0);
+        assert_eq!(s.avg_ms(), 2.5);
+
+        // 尖峰进入窗口
+        s.push(100.0);
+        assert_eq!(s.max_ms(), 100.0);
+        assert_eq!(s.min_ms(), 2.0); // 1.0 已被淘汰
+        assert_eq!(s.avg_ms(), (2.0 + 3.0 + 4.0 + 100.0) / 4.0);
+
+        // 尖峰滚出窗口（需 4 次 push 淘汰 100）
+        for _ in 0..4 {
+            s.push(3.0);
+        }
+        assert_eq!(s.max_ms(), 3.0);
+        assert_eq!(s.min_ms(), 3.0);
+        assert_eq!(s.avg_ms(), 3.0);
+    }
 }

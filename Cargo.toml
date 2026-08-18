@@ -14,7 +14,7 @@ members = [
 nokhwa-bindings-windows = { path = "vendor/nokhwa-bindings-windows" }
 
 [dependencies]
-egui = "0.29"
+egui = { version = "0.29", features = ["bytemuck"] }
 eframe = { version = "0.29", default-features = false, features = ["wgpu"] }
 nokhwa = { version = "0.10", features = ["input-native"] }
 pollster = "0.3"

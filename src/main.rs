@@ -110,12 +110,13 @@ impl CameraFpsCounter {
     }
 }
 
-/// 记录相机线程每帧的解码数据（原运行时日志打印的内容），供 HUD 展示。
+/// 记录相机线程每帧的分段耗时（采集/解码/整帧），供 HUD 展示。
 #[derive(Clone, Default)]
 struct FrameTiming {
     format: &'static str,
-    decode: Stats,
     read: Stats,
+    decode: Stats,
+    total: Stats,
     frame_count: u64,
 }
 
@@ -130,11 +131,12 @@ impl SharedFrameTiming {
         }
     }
 
-    fn record(&self, format: &'static str, read_ms: f32, decode_ms: f32) {
+    fn record(&self, format: &'static str, read_ms: f32, decode_ms: f32, total_ms: f32) {
         let mut t = self.inner.lock().unwrap();
         t.format = format;
         t.read.push(read_ms);
         t.decode.push(decode_ms);
+        t.total.push(total_ms);
         t.frame_count += 1;
     }
 
@@ -285,6 +287,7 @@ impl DeskHopMirrorApp {
                 let t0 = Instant::now();
                 match cam.next_frame() {
                     Ok(frame) => {
+                        let read_ms = t0.elapsed().as_secs_f32() * 1000.0;
                         camera_fps.tick();
                         inter_frame_interval.tick();
 
@@ -309,8 +312,9 @@ impl DeskHopMirrorApp {
 
                         frame_timing.record(
                             if !frame.raw_yuyv().is_empty() { "YUYV" } else { "RGB" },
-                            frame.read_elapsed().as_secs_f32() * 1000.0,
+                            read_ms,
                             t_decode.elapsed().as_secs_f32() * 1000.0,
+                            t0.elapsed().as_secs_f32() * 1000.0,
                         );
 
                         let timestamped = TimestampedFrame {
@@ -647,7 +651,7 @@ impl DeskHopMirrorApp {
             self.cpu_usage = cpu;
             self.gpu_usage = gpu;
             self.hud_text = format!(
-                "Resolution: {}x{}\nFormat: {}\nCamera FPS: {}\nUI FPS: {:.1}\nFrames: {}\nDecoder: {}\nCPU: {:.0}%  GPU: {:.0}%\nState: {}\n-- min / avg / max (ms) --\nFrame interval: {:.1} / {:.1} / {:.1}\nRead block: {:.1} / {:.1} / {:.1}\nDecode: {:.1} / {:.1} / {:.1}\nE2E latency: {:.1} / {:.1} / {:.1}",
+                "Resolution: {}x{}\nFormat: {}\nCamera FPS: {}\nUI FPS: {:.1}\nFrames: {}\nDecoder: {}\nCPU: {:.0}%  GPU: {:.0}%\nState: {}\n-- min / avg / max / RT (ms) --\nFrame interval: {:.1} / {:.1} / {:.1} / {:.1}\nRead block: {:.1} / {:.1} / {:.1} / {:.1}\nDecode: {:.1} / {:.1} / {:.1} / {:.1}\nFrame total: {:.1} / {:.1} / {:.1} / {:.1}\nE2E latency: {:.1} / {:.1} / {:.1} / {:.1}",
                 w,
                 h,
                 timing.format,
@@ -661,15 +665,23 @@ impl DeskHopMirrorApp {
                 interval.min_ms(),
                 interval.avg_ms(),
                 interval.max_ms(),
+                interval.last_ms(),
                 timing.read.min_ms(),
                 timing.read.avg_ms(),
                 timing.read.max_ms(),
+                timing.read.last_ms(),
                 timing.decode.min_ms(),
                 timing.decode.avg_ms(),
                 timing.decode.max_ms(),
+                timing.decode.last_ms(),
+                timing.total.min_ms(),
+                timing.total.avg_ms(),
+                timing.total.max_ms(),
+                timing.total.last_ms(),
                 self.e2e_stats.min_ms(),
                 self.e2e_stats.avg_ms(),
                 self.e2e_stats.max_ms(),
+                self.e2e_stats.last_ms(),
             );
             self.hud_last_update = now;
         }
