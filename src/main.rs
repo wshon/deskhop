@@ -114,6 +114,7 @@ impl CameraFpsCounter {
 struct FrameTiming {
     format: &'static str,
     decode_ms: f32,
+    read_ms: f32,
     frame_count: u64,
 }
 
@@ -302,6 +303,7 @@ impl DeskHopMirrorApp {
                         frame_timing.record(FrameTiming {
                             format: if !frame.raw_yuyv().is_empty() { "YUYV" } else { "RGB" },
                             decode_ms: t_decode.elapsed().as_secs_f32() * 1000.0,
+                            read_ms: frame.read_elapsed().as_secs_f32() * 1000.0,
                             frame_count: frame_count as u64,
                         });
 
@@ -628,14 +630,15 @@ impl DeskHopMirrorApp {
             self.cpu_usage = cpu;
             self.gpu_usage = gpu;
             self.hud_text = format!(
-                "Resolution: {}x{}\nFormat: {}\nCamera FPS: {}\nUI FPS: {:.1}\nDecode: {:.1} ms\nFrame interval: {:.1} ms\nE2E latency: {:.1} ms\nFrames: {}\nDecoder: {}\nCPU: {:.0}%  GPU: {:.0}%\nState: {}",
+                "Resolution: {}x{}\nFormat: {}\nCamera FPS: {}\nFrame interval: {:.1} ms\nRead block: {:.1} ms\nDecode: {:.1} ms\nUI FPS: {:.1}\nE2E latency: {:.1} ms\nFrames: {}\nDecoder: {}\nCPU: {:.0}%  GPU: {:.0}%\nState: {}",
                 w,
                 h,
                 timing.format,
                 self.camera_fps.fps(),
-                self.ui_fps_counter.fps,
-                timing.decode_ms,
                 self.inter_frame_interval.interval_ms() as f32,
+                timing.read_ms,
+                timing.decode_ms,
+                self.ui_fps_counter.fps,
                 self.last_latency_ms,
                 timing.frame_count,
                 self.decoder,

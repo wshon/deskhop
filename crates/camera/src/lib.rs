@@ -20,10 +20,6 @@ pub struct CameraCapture {
     camera: Camera,
     width: u32,
     height: u32,
-    /// 实测帧送达间隔（平滑），驱动报告的帧率不可靠时以此为据。
-    frame_interval: Duration,
-    prev_read_end: Option<Instant>,
-    read_count: u32,
     read_elapsed: Duration,
 }
 
@@ -60,13 +56,6 @@ impl CameraCapture {
             camera,
             width,
             height,
-            frame_interval: if format.frame_rate() > 0 {
-                Duration::from_secs_f64(1.0 / format.frame_rate() as f64)
-            } else {
-                Duration::from_millis(33)
-            },
-            prev_read_end: None,
-            read_count: 0,
             read_elapsed: Duration::ZERO,
         })
     }
@@ -123,13 +112,14 @@ impl CameraCapture {
     }
 
     /// MF 的 ReadSample 是同步拉取，且总是返回最旧样本：消费慢于生产
-    /// （解码超时、启动积压等）时队列积压，延迟只增不减。部分驱动的
-    /// 样本时间戳不可靠（QPC 时钟基准），因此不用时间戳，改用读取阻塞
-    /// 时间判断：队列排空时 ReadSample 会阻塞约一个帧间隔；立即返回则
-    /// 说明队列里还有更新的样本——丢弃当前帧继续拉，直到阻塞（拿到
-    /// 最新帧）或达到跳帧上限。
+    /// （解码超时、启动积压等）时队列积压，延迟只增不减。队列排空时
+    /// ReadSample 会阻塞约一个帧间隔；几乎立即返回则说明队列里还有更新
+    /// 的样本——丢弃当前帧继续拉，直到阻塞（拿到最新帧）或达到跳帧上限。
     fn fresh_buffer(&mut self) -> Result<nokhwa::Buffer, CameraError> {
         const MAX_SKIPS_PER_READ: u32 = 20;
+        // 积压时读返回 <1ms；正常阻塞读至少一个帧间隔（30fps≈33ms）。
+        // 固定阈值不依赖驱动报告的帧率（UVC 驱动常报告错误值）。
+        const FAST_READ: Duration = Duration::from_millis(5);
         let mut skipped = 0u32;
         loop {
             let t = Instant::now();
@@ -139,39 +129,15 @@ impl CameraCapture {
                 .map_err(|e| CameraError::FrameError(e.to_string()))?;
             let elapsed = t.elapsed();
             self.read_elapsed = elapsed;
-            self.update_frame_interval(t);
-            if self.read_count >= 2
-                && elapsed < self.frame_interval / 4
-                && skipped < MAX_SKIPS_PER_READ
-            {
+            if elapsed < FAST_READ && skipped < MAX_SKIPS_PER_READ {
                 skipped += 1;
                 if skipped <= 2 {
-                    eprintln!(
-                        "Dropping backlogged frame (read took {elapsed:?}, interval {:?})",
-                        self.frame_interval
-                    );
+                    eprintln!("Dropping backlogged frame (read took {elapsed:?} < {FAST_READ:?})");
                 }
                 continue;
             }
             return Ok(buffer);
         }
-    }
-
-    /// 连续两次读返回的间隔恒等于真实生产间隔（队列排空时读阻塞到下一
-    /// 帧，积压时快速读出排队的帧），因此实测间隔不依赖驱动报告的帧率。
-    fn update_frame_interval(&mut self, read_end: Instant) {
-        if let Some(prev) = self.prev_read_end {
-            let delta = read_end.duration_since(prev);
-            if delta >= Duration::from_millis(1) && delta <= Duration::from_secs(1) {
-                self.frame_interval = if self.read_count <= 1 {
-                    delta
-                } else {
-                    (self.frame_interval + delta) / 2
-                };
-            }
-        }
-        self.prev_read_end = Some(read_end);
-        self.read_count += 1;
     }
 }
 
