@@ -39,6 +39,7 @@ struct DeskHopMirrorApp {
     selected_camera: usize,
     paused: bool,
     show_hud: bool,
+    show_toolbar: bool,
     fullscreen: bool,
     last_latency_ms: f32,
     hud_text: String,
@@ -170,6 +171,18 @@ fn fit_keep_aspect(avail: Vec2, image: Vec2) -> Vec2 {
     (image * scale).min(avail)
 }
 
+/// 命令 ID：工具栏和右键菜单通过统一的命令路由执行动作。
+#[derive(Clone, Copy, PartialEq)]
+enum CmdId {
+    TogglePlay,
+    NextCamera,
+    PrevCamera,
+    Decoder(Decoder),
+    ToggleHud,
+    ToggleToolbar,
+    ToggleFullscreen,
+}
+
 impl DeskHopMirrorApp {
     fn new(_cc: &eframe::CreationContext<'_>, decoder: Decoder, auto_start: bool) -> Self {
         let frame_buffer = Arc::new(SharedSwapBuffer::new());
@@ -199,6 +212,7 @@ impl DeskHopMirrorApp {
             selected_camera: 0,
             paused: false,
             show_hud: false,
+            show_toolbar: true,
             fullscreen: false,
             last_latency_ms: 0.0,
             hud_text: String::new(),
@@ -330,21 +344,55 @@ impl DeskHopMirrorApp {
         }
     }
 
+    /// 统一命令入口：工具栏按钮与右键菜单都通过 CmdId 路由到这里执行。
+    fn execute_cmd(&mut self, cmd: CmdId, ctx: &egui::Context) {
+        match cmd {
+            CmdId::TogglePlay => {
+                let running = self.camera_running.load(Ordering::SeqCst);
+                if self.paused {
+                    self.paused = false;
+                    self.start_camera(ctx);
+                } else if running {
+                    self.paused = true;
+                    self.stop_camera_thread();
+                } else {
+                    self.start_camera(ctx);
+                }
+            }
+            CmdId::NextCamera => {
+                let n = self.camera_list.len();
+                if n > 0 {
+                    self.selected_camera = (self.selected_camera + 1) % n;
+                    self.restart_for_camera(ctx);
+                }
+            }
+            CmdId::PrevCamera => {
+                let n = self.camera_list.len();
+                if n > 0 {
+                    self.selected_camera = (self.selected_camera + n - 1) % n;
+                    self.restart_for_camera(ctx);
+                }
+            }
+            CmdId::Decoder(d) => {
+                self.decoder = d;
+                self.prev_decoder = Decoder::Scalar; // 强制触发解码器切换逻辑
+            }
+            CmdId::ToggleHud => self.show_hud = !self.show_hud,
+            CmdId::ToggleToolbar => self.show_toolbar = !self.show_toolbar,
+            CmdId::ToggleFullscreen => {
+                self.fullscreen = !self.fullscreen;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+            }
+        }
+    }
+
     /// 顶部工具栏：开始/暂停、摄像头选择、解码器切换、HUD 开关与全屏。
     fn draw_toolbar(&mut self, ctx: &egui::Context) {
         let old_camera = self.selected_camera;
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
-        let running = self.camera_running.load(Ordering::SeqCst);
-
-        // 解码器切换后强制用新解码器重解当前帧（立即生效，无需等新帧）。
-        if self.decoder != self.prev_decoder {
-            self.prev_decoder = self.decoder;
-            self.decoder_shared.store(self.decoder.to_u8(), Ordering::Relaxed);
-            self.last_frame_capture = None;
-            self.gpu_display_tid = None;
-        }
+                let running = self.camera_running.load(Ordering::SeqCst);
                 let label = if self.paused {
                     "Resume"
                 } else if running {
@@ -353,17 +401,7 @@ impl DeskHopMirrorApp {
                     "Start"
                 };
                 if ui.button(label).clicked() {
-                    if self.paused {
-                        // 恢复：重新启动采集线程
-                        self.paused = false;
-                        self.start_camera(ctx);
-                    } else if running {
-                        // 暂停：停止相机线程（真正停止捕获），保留最后一帧
-                        self.paused = true;
-                        self.stop_camera_thread();
-                    } else {
-                        self.start_camera(ctx);
-                    }
+                    self.execute_cmd(CmdId::TogglePlay, ctx);
                 }
 
                 ui.separator();
@@ -395,7 +433,10 @@ impl DeskHopMirrorApp {
 
                 ui.separator();
 
-                ui.toggle_value(&mut self.show_hud, "HUD");
+                let mut hud_on = self.show_hud;
+                if ui.toggle_value(&mut hud_on, "HUD").changed() {
+                    self.execute_cmd(CmdId::ToggleHud, ctx);
+                }
 
                 ui.separator();
 
@@ -407,8 +448,7 @@ impl DeskHopMirrorApp {
                     })
                     .clicked()
                 {
-                    self.fullscreen = !self.fullscreen;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                    self.execute_cmd(CmdId::ToggleFullscreen, ctx);
                 }
             });
             ui.add_space(2.0);
@@ -464,7 +504,98 @@ impl DeskHopMirrorApp {
                         );
                     });
                 }
+
+                // 右键菜单：覆盖整个画面区域
+                let resp = ui.interact(
+                    ui.max_rect(),
+                    egui::Id::new("canvas_context_menu"),
+                    egui::Sense::click(),
+                );
+                resp.context_menu(|ui| {
+                    self.draw_context_menu(ui, ctx);
+                });
             });
+    }
+
+    /// 右键菜单：包含工具栏的全部功能与显示设置，通过 CmdId 统一路由。
+    fn draw_context_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let running = self.camera_running.load(Ordering::SeqCst);
+        let play_label = if self.paused {
+            "Resume"
+        } else if running {
+            "Pause"
+        } else {
+            "Start"
+        };
+        if ui.button(play_label).clicked() {
+            self.execute_cmd(CmdId::TogglePlay, ctx);
+            ui.close_menu();
+        }
+
+        ui.separator();
+
+        let cam_names: Vec<String> = self.camera_list.iter().map(|(n, _)| n.clone()).collect();
+        let selected = self.selected_camera;
+        ui.menu_button("Camera", |ui| {
+            for (i, name) in cam_names.iter().enumerate() {
+                if ui
+                    .selectable_label(selected == i, name.clone())
+                    .clicked()
+                {
+                    self.selected_camera = i;
+                    self.restart_for_camera(ctx);
+                    ui.close_menu();
+                }
+            }
+        });
+        if ui.button("Next Camera").clicked() {
+            self.execute_cmd(CmdId::NextCamera, ctx);
+            ui.close_menu();
+        }
+        if ui.button("Previous Camera").clicked() {
+            self.execute_cmd(CmdId::PrevCamera, ctx);
+            ui.close_menu();
+        }
+
+        ui.separator();
+
+        ui.menu_button("Decoder", |ui| {
+            for d in [Decoder::Nokhwa, Decoder::Scalar, Decoder::Simd, Decoder::Gpu] {
+                if ui
+                    .selectable_label(self.decoder == d, d.to_string())
+                    .clicked()
+                {
+                    self.execute_cmd(CmdId::Decoder(d), ctx);
+                    ui.close_menu();
+                }
+            }
+        });
+
+        ui.separator();
+
+        ui.menu_button("Display", |ui| {
+            let mut hud_on = self.show_hud;
+            if ui.toggle_value(&mut hud_on, "HUD").changed() {
+                self.execute_cmd(CmdId::ToggleHud, ctx);
+                ui.close_menu();
+            }
+            let mut tb_on = self.show_toolbar;
+            if ui.toggle_value(&mut tb_on, "Toolbar").changed() {
+                self.execute_cmd(CmdId::ToggleToolbar, ctx);
+                ui.close_menu();
+            }
+            if ui
+                .button(if self.fullscreen {
+                    "Exit Fullscreen"
+                } else {
+                    "Fullscreen"
+                })
+                .clicked()
+            {
+                self.execute_cmd(CmdId::ToggleFullscreen, ctx);
+                ui.close_menu();
+            }
+        });
     }
 
     /// 在画面左上角叠加半透明状态面板。文本每 ~250ms 重建一次，数值不会
@@ -552,7 +683,18 @@ impl eframe::App for DeskHopMirrorApp {
             }
         }
 
-        self.draw_toolbar(ctx);
+        // 解码器切换后强制用新解码器重解当前帧（立即生效，无需等新帧）。
+        // 放在 update 开头，保证 toolbar 隐藏时切换依然生效。
+        if self.decoder != self.prev_decoder {
+            self.prev_decoder = self.decoder;
+            self.decoder_shared.store(self.decoder.to_u8(), Ordering::Relaxed);
+            self.last_frame_capture = None;
+            self.gpu_display_tid = None;
+        }
+
+        if self.show_toolbar {
+            self.draw_toolbar(ctx);
+        }
 
         // 命令行指定 --camera 时自动开启摄像头（仅首次）
         if self.auto_start && !self.camera_running.load(Ordering::SeqCst) {
