@@ -8,13 +8,11 @@ use eframe::egui::{self, TextureOptions, Vec2};
 use nokhwa::pixel_format::RgbFormat;
 use nokhwa::utils::{CameraIndex, RequestedFormat};
 
-mod camera;
-mod decoder;
 mod utilization;
-use camera::{
+use deskhop_mirror_camera::{
     CameraCapture, SharedInterFrameInterval, SharedSwapBuffer, TimestampedFrame,
 };
-use decoder::{
+use deskhop_mirror_decoder::{
     DecodeResult, Decoder, FrameDecoder,
 };
 use utilization::{process_cpu_seconds, UtilizationSampler};

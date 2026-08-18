@@ -13,7 +13,6 @@ pub struct GpuDecoder {
     bind_group_layout: wgpu::BindGroupLayout,
     params_buffer: wgpu::Buffer,
     readback_enabled: bool,
-    // Lazily created in resize() on first decode or resolution change
     yuyv_input: Option<wgpu::Texture>,
     output_textures: [Option<wgpu::Texture>; 2],
     staging_buffers: [Option<wgpu::Buffer>; 2],
@@ -157,7 +156,6 @@ impl GpuDecoder {
             yuyv_padded: Vec::new(),
             readback_bytes_per_row: 0,
         };
-        // 创建初始 1x1 资源，确保 output_texture() 在首帧解码前可用
         let _ = this.resize(1, 1);
         this
     }
@@ -211,7 +209,6 @@ impl GpuDecoder {
         let yuyv_row_bytes = (width * 2) as usize;
         let yuyv_row_stride = yuyv_row_bytes.div_ceil(256) * 256;
 
-        // 优化：当行已对齐时，整体拷贝比逐行拷贝更快
         if yuyv_row_bytes == yuyv_row_stride {
             self.yuyv_padded[..yuyv.len()].copy_from_slice(yuyv);
         } else {

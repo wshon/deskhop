@@ -53,7 +53,6 @@ pub fn rgb_to_color32(rgb: &[u8], dst: &mut [egui::Color32]) {
     }
 }
 
-/// 尾部宏像素解码：处理不足 4 个宏像素的剩余部分，scalar 和 SIMD 共用。
 pub fn decode_yuyv_tail(
     src: &[u8],
     pixels: &mut [egui::Color32],

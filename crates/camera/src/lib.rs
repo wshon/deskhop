@@ -5,7 +5,7 @@ use thiserror::Error;
 use nokhwa::utils::{CameraIndex, RequestedFormat};
 use nokhwa::Camera;
 
-use crate::decoder::Decoder;
+use deskhop_mirror_decoder::Decoder;
 
 #[derive(Debug, Error)]
 pub enum CameraError {

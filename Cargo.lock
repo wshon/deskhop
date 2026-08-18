@@ -569,6 +569,8 @@ name = "deskhop-mirror"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "deskhop-mirror-camera",
+ "deskhop-mirror-decoder",
  "eframe",
  "egui",
  "image",
@@ -579,6 +581,27 @@ dependencies = [
  "tracing-subscriber",
  "wgpu",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "deskhop-mirror-camera"
+version = "0.1.0"
+dependencies = [
+ "deskhop-mirror-decoder",
+ "egui",
+ "nokhwa",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "deskhop-mirror-decoder"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "egui",
+ "nokhwa",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]

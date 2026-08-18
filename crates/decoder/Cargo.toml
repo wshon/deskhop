@@ -1,0 +1,11 @@
+[package]
+name = "deskhop-mirror-decoder"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+egui = "0.29"
+wgpu = "22.1.0"
+bytemuck = { version = "1.14", features = ["derive"] }
+nokhwa = { version = "0.10", features = ["input-native"] }
+pollster = "0.3"

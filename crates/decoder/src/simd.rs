@@ -22,9 +22,6 @@ pub fn decode_yuyv_to_color32_simd(
     }
 }
 
-/// AVX2 解码：每迭代 16 字节 YUYV（4 个宏像素 = 8 个像素），直接输出 8 个 Color32。
-/// 使用 256-bit AVX2 做 YUV→RGB 算术（8 像素并行），然后拆成两个 128-bit 半区，
-/// 每个半区 4 像素用标量方式打包 RGBA 写入。
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn decode_yuyv_to_color32_avx2(

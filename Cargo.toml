@@ -3,6 +3,12 @@ name = "deskhop-mirror"
 version = "0.1.0"
 edition = "2021"
 
+[workspace]
+members = [
+    "crates/decoder",
+    "crates/camera",
+]
+
 [dependencies]
 egui = "0.29"
 eframe = { version = "0.29", default-features = false, features = ["wgpu"] }
@@ -15,6 +21,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wgpu = "22.1.0"
 windows-sys = { version = "0.61", features = ["Win32_System_Performance", "Win32_Foundation"] }
+deskhop-mirror-camera = { path = "crates/camera" }
+deskhop-mirror-decoder = { path = "crates/decoder" }
 
 [profile.release]
 lto = "thin"
