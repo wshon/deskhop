@@ -47,6 +47,7 @@ struct DeskHopMirrorApp {
     utilization: UtilizationSampler,
     cpu_usage: f32,
     gpu_usage: f32,
+    auto_start: bool,
 }
 
 struct FPSCounter {
@@ -170,7 +171,7 @@ fn fit_keep_aspect(avail: Vec2, image: Vec2) -> Vec2 {
 }
 
 impl DeskHopMirrorApp {
-    fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(_cc: &eframe::CreationContext<'_>, decoder: Decoder, auto_start: bool) -> Self {
         let frame_buffer = Arc::new(SharedSwapBuffer::new());
         let camera_running = Arc::new(AtomicBool::new(false));
         let camera_fps = Arc::new(CameraFpsCounter::new());
@@ -190,14 +191,14 @@ impl DeskHopMirrorApp {
             texture_handle: None,
             gpu_display_tid: None,
             gpu_texture_ids: [None, None],
-            decoder: Decoder::Scalar,
-            prev_decoder: Decoder::Scalar,
-            decoder_shared: Arc::new(AtomicU8::new(Decoder::Scalar.to_u8())),
-            frame_decoder: Arc::new(std::sync::Mutex::new(FrameDecoder::new(Decoder::Scalar))),
+            decoder,
+            prev_decoder: decoder,
+            decoder_shared: Arc::new(AtomicU8::new(decoder.to_u8())),
+            frame_decoder: Arc::new(std::sync::Mutex::new(FrameDecoder::new(decoder))),
             camera_list,
             selected_camera: 0,
             paused: false,
-            show_hud: true,
+            show_hud: false,
             fullscreen: false,
             last_latency_ms: 0.0,
             hud_text: String::new(),
@@ -206,6 +207,7 @@ impl DeskHopMirrorApp {
             utilization: UtilizationSampler::new(),
             cpu_usage: 0.0,
             gpu_usage: 0.0,
+            auto_start,
         }
     }
 
@@ -552,6 +554,12 @@ impl eframe::App for DeskHopMirrorApp {
 
         self.draw_toolbar(ctx);
 
+        // 命令行指定 --camera 时自动开启摄像头（仅首次）
+        if self.auto_start && !self.camera_running.load(Ordering::SeqCst) {
+            self.auto_start = false;
+            self.start_camera(ctx);
+        }
+
         let running = self.camera_running.load(Ordering::SeqCst);
 
         // 仅在运行且未暂停时消费新帧并刷新画面（暂停即冻结最后一帧）。
@@ -744,6 +752,39 @@ fn main() -> eframe::Result<()> {
 
     tracing_subscriber::fmt::init();
 
+    // GUI 参数：--decoder <nokhwa|scalar|simd|gpu> 指定初始解码器；
+    // --camera / --no-camera 控制启动后是否自动开启摄像头（默认不开启）。
+    let mut decoder = Decoder::Scalar;
+    let mut auto_start = false;
+    {
+        let mut i = 1;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--decoder" => {
+                    i += 1;
+                    if let Some(name) = args.get(i) {
+                        decoder = match name.as_str() {
+                            "nokhwa" => Decoder::Nokhwa,
+                            "scalar" => Decoder::Scalar,
+                            "simd" => Decoder::Simd,
+                            "gpu" => Decoder::Gpu,
+                            other => {
+                                eprintln!(
+                                    "unknown decoder '{other}' (use nokhwa/scalar/simd/gpu)"
+                                );
+                                return Ok(());
+                            }
+                        };
+                    }
+                }
+                "--camera" => auto_start = true,
+                "--no-camera" => auto_start = false,
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size(Vec2::new(800.0, 600.0)),
         ..Default::default()
@@ -752,6 +793,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "DeskHop Mirror",
         options,
-        Box::new(|cc| Ok(Box::new(DeskHopMirrorApp::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(DeskHopMirrorApp::new(cc, decoder, auto_start)))),
     )
 }
