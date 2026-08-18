@@ -20,7 +20,6 @@ pub struct CameraCapture {
     camera: Camera,
     width: u32,
     height: u32,
-    raw_yuyv_buf: Vec<u8>,
 }
 
 impl CameraCapture {
@@ -56,7 +55,6 @@ impl CameraCapture {
             camera,
             width,
             height,
-            raw_yuyv_buf: Vec::new(),
         })
     }
 
@@ -89,10 +87,8 @@ impl CameraCapture {
                     height
                 )));
             }
-            self.raw_yuyv_buf.resize(expected_len, 0);
-            self.raw_yuyv_buf[..expected_len].copy_from_slice(&raw[..expected_len]);
             Ok(Frame {
-                raw_yuyv: std::mem::take(&mut self.raw_yuyv_buf),
+                raw_yuyv: raw[..expected_len].to_vec(),
                 rgb_data: Vec::new(),
                 width,
                 height,
