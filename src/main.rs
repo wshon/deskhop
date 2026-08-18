@@ -10,7 +10,7 @@ use nokhwa::utils::{CameraIndex, RequestedFormat};
 
 mod utilization;
 use deskhop_mirror_camera::{
-    CameraCapture, SharedInterFrameInterval, SharedSwapBuffer, TimestampedFrame,
+    CameraCapture, SharedInterFrameInterval, SharedSwapBuffer, Stats, TimestampedFrame,
 };
 use deskhop_mirror_decoder::{
     DecodeResult, Decoder, FrameDecoder,
@@ -40,6 +40,7 @@ struct DeskHopMirrorApp {
     show_toolbar: bool,
     fullscreen: bool,
     last_latency_ms: f32,
+    e2e_stats: Stats,
     hud_text: String,
     hud_last_update: Instant,
     last_frame_capture: Option<Instant>,
@@ -113,8 +114,8 @@ impl CameraFpsCounter {
 #[derive(Clone, Default)]
 struct FrameTiming {
     format: &'static str,
-    decode_ms: f32,
-    read_ms: f32,
+    decode: Stats,
+    read: Stats,
     frame_count: u64,
 }
 
@@ -129,8 +130,16 @@ impl SharedFrameTiming {
         }
     }
 
-    fn record(&self, timing: FrameTiming) {
-        *self.inner.lock().unwrap() = timing;
+    fn record(&self, format: &'static str, read_ms: f32, decode_ms: f32) {
+        let mut t = self.inner.lock().unwrap();
+        t.format = format;
+        t.read.push(read_ms);
+        t.decode.push(decode_ms);
+        t.frame_count += 1;
+    }
+
+    fn reset(&self) {
+        *self.inner.lock().unwrap() = FrameTiming::default();
     }
 
     fn snapshot(&self) -> FrameTiming {
@@ -223,6 +232,7 @@ impl DeskHopMirrorApp {
             show_toolbar: true,
             fullscreen: false,
             last_latency_ms: 0.0,
+            e2e_stats: Stats::default(),
             hud_text: String::new(),
             hud_last_update: Instant::now() - std::time::Duration::from_millis(250),
             last_frame_capture: None,
@@ -271,15 +281,12 @@ impl DeskHopMirrorApp {
             let (_width, _height) = cam.resolution();
             running.store(true, Ordering::SeqCst);
 
-            let mut frame_count = 0u32;
-
             while running.load(Ordering::SeqCst) {
                 let t0 = Instant::now();
                 match cam.next_frame() {
                     Ok(frame) => {
                         camera_fps.tick();
                         inter_frame_interval.tick();
-                        frame_count += 1;
 
                         let width = frame.width();
                         let height = frame.height();
@@ -300,12 +307,11 @@ impl DeskHopMirrorApp {
                             }
                         };
 
-                        frame_timing.record(FrameTiming {
-                            format: if !frame.raw_yuyv().is_empty() { "YUYV" } else { "RGB" },
-                            decode_ms: t_decode.elapsed().as_secs_f32() * 1000.0,
-                            read_ms: frame.read_elapsed().as_secs_f32() * 1000.0,
-                            frame_count: frame_count as u64,
-                        });
+                        frame_timing.record(
+                            if !frame.raw_yuyv().is_empty() { "YUYV" } else { "RGB" },
+                            frame.read_elapsed().as_secs_f32() * 1000.0,
+                            t_decode.elapsed().as_secs_f32() * 1000.0,
+                        );
 
                         let timestamped = TimestampedFrame {
                             pixels,
@@ -389,13 +395,23 @@ impl DeskHopMirrorApp {
                 self.decoder = d;
                 self.prev_decoder = Decoder::Scalar; // 强制触发解码器切换逻辑
             }
-            CmdId::ToggleHud => self.show_hud = !self.show_hud,
+            CmdId::ToggleHud => {
+                self.show_hud = !self.show_hud;
+                self.reset_stats();
+            }
             CmdId::ToggleToolbar => self.show_toolbar = !self.show_toolbar,
             CmdId::ToggleFullscreen => {
                 self.fullscreen = !self.fullscreen;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
             }
         }
+    }
+
+    /// 重置 min/avg/max 统计：HUD 开关与解码器切换时调用，便于对比。
+    fn reset_stats(&mut self) {
+        self.frame_timing.reset();
+        self.inter_frame_interval.reset();
+        self.e2e_stats.reset();
     }
 
     /// 顶部工具栏：开始/暂停、摄像头选择、解码器切换、HUD 开关与全屏。
@@ -626,25 +642,34 @@ impl DeskHopMirrorApp {
                 "Running"
             };
             let timing = self.frame_timing.snapshot();
+            let interval = self.inter_frame_interval.stats();
             let (cpu, gpu) = self.utilization.tick();
             self.cpu_usage = cpu;
             self.gpu_usage = gpu;
             self.hud_text = format!(
-                "Resolution: {}x{}\nFormat: {}\nCamera FPS: {}\nFrame interval: {:.1} ms\nRead block: {:.1} ms\nDecode: {:.1} ms\nUI FPS: {:.1}\nE2E latency: {:.1} ms\nFrames: {}\nDecoder: {}\nCPU: {:.0}%  GPU: {:.0}%\nState: {}",
+                "Resolution: {}x{}\nFormat: {}\nCamera FPS: {}\nUI FPS: {:.1}\nFrames: {}\nDecoder: {}\nCPU: {:.0}%  GPU: {:.0}%\nState: {}\n-- min / avg / max (ms) --\nFrame interval: {:.1} / {:.1} / {:.1}\nRead block: {:.1} / {:.1} / {:.1}\nDecode: {:.1} / {:.1} / {:.1}\nE2E latency: {:.1} / {:.1} / {:.1}",
                 w,
                 h,
                 timing.format,
                 self.camera_fps.fps(),
-                self.inter_frame_interval.interval_ms() as f32,
-                timing.read_ms,
-                timing.decode_ms,
                 self.ui_fps_counter.fps,
-                self.last_latency_ms,
                 timing.frame_count,
                 self.decoder,
                 self.cpu_usage,
                 self.gpu_usage,
                 state,
+                interval.min_ms(),
+                interval.avg_ms(),
+                interval.max_ms(),
+                timing.read.min_ms(),
+                timing.read.avg_ms(),
+                timing.read.max_ms(),
+                timing.decode.min_ms(),
+                timing.decode.avg_ms(),
+                timing.decode.max_ms(),
+                self.e2e_stats.min_ms(),
+                self.e2e_stats.avg_ms(),
+                self.e2e_stats.max_ms(),
             );
             self.hud_last_update = now;
         }
@@ -703,6 +728,7 @@ impl eframe::App for DeskHopMirrorApp {
             self.decoder_shared.store(self.decoder.to_u8(), Ordering::Relaxed);
             self.last_frame_capture = None;
             self.gpu_display_tid = None;
+            self.reset_stats();
         }
 
         if self.show_toolbar {
@@ -745,6 +771,7 @@ impl eframe::App for DeskHopMirrorApp {
                         }
                         None => latency_estimate(&timestamped),
                     };
+                    self.e2e_stats.push(self.last_latency_ms);
 
                     if let Some(idx) = timestamped.gpu_texture_index {
                         if timestamped.gpu_textures_resized {

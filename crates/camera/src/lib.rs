@@ -185,13 +185,59 @@ impl Frame {
     }
 }
 
+/// 运行期统计：min / avg / max（毫秒）。生产线程 push，UI 线程读取。
+#[derive(Clone, Copy, Default)]
+pub struct Stats {
+    count: u64,
+    min_ms: f32,
+    sum_ms: f32,
+    max_ms: f32,
+}
+
+impl Stats {
+    pub fn push(&mut self, ms: f32) {
+        if self.count == 0 || ms < self.min_ms {
+            self.min_ms = ms;
+        }
+        if ms > self.max_ms {
+            self.max_ms = ms;
+        }
+        self.sum_ms += ms;
+        self.count += 1;
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+
+    pub fn min_ms(&self) -> f32 {
+        self.min_ms
+    }
+
+    pub fn avg_ms(&self) -> f32 {
+        if self.count > 0 {
+            self.sum_ms / self.count as f32
+        } else {
+            0.0
+        }
+    }
+
+    pub fn max_ms(&self) -> f32 {
+        self.max_ms
+    }
+}
+
 pub struct SharedInterFrameInterval {
     inner: std::sync::Mutex<InterFrameIntervalInner>,
 }
 
 struct InterFrameIntervalInner {
     last_time: Option<Instant>,
-    interval_ms: u32,
+    stats: Stats,
 }
 
 impl SharedInterFrameInterval {
@@ -199,7 +245,7 @@ impl SharedInterFrameInterval {
         Self {
             inner: std::sync::Mutex::new(InterFrameIntervalInner {
                 last_time: None,
-                interval_ms: 0,
+                stats: Stats::default(),
             }),
         }
     }
@@ -208,13 +254,17 @@ impl SharedInterFrameInterval {
         let mut inner = self.inner.lock().unwrap();
         let now = Instant::now();
         if let Some(prev) = inner.last_time {
-            inner.interval_ms = (now.duration_since(prev).as_secs_f32() * 1000.0) as u32;
+            inner.stats.push(now.duration_since(prev).as_secs_f32() * 1000.0);
         }
         inner.last_time = Some(now);
     }
 
-    pub fn interval_ms(&self) -> u32 {
-        self.inner.lock().unwrap().interval_ms
+    pub fn stats(&self) -> Stats {
+        self.inner.lock().unwrap().stats
+    }
+
+    pub fn reset(&self) {
+        self.inner.lock().unwrap().stats.reset();
     }
 }
 
