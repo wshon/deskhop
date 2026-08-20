@@ -2,10 +2,12 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
-use nokhwa::utils::{CameraIndex, RequestedFormat};
+use nokhwa::utils::{
+    CameraFormat, CameraIndex, RequestedFormat, RequestedFormatType, Resolution,
+};
 use nokhwa::Camera;
 
-use deskhop_mirror_decoder::Decoder;
+use deskhop_mirror_decoder::{Decoder, FramePayload, PixelFormat};
 
 #[derive(Debug, Error)]
 pub enum CameraError {
@@ -16,6 +18,18 @@ pub enum CameraError {
     FrameError(String),
 }
 
+/// 摄像头打开后的协商结果：实际格式 + 支持列表（供 UI 格式菜单）。
+#[derive(Clone, Debug)]
+pub struct CameraInfo {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    /// 实际协商出的像素格式（以每帧 source_frame_format 为准，可能更新）。
+    pub current: PixelFormat,
+    /// 摄像头支持的格式（按解码代价升序去重）。
+    pub supported: Vec<PixelFormat>,
+}
+
 pub struct CameraCapture {
     camera: Camera,
     width: u32,
@@ -24,40 +38,114 @@ pub struct CameraCapture {
 }
 
 impl CameraCapture {
+    /// 两阶段打开：① 按 `requested_format` 打开并探测支持列表；
+    /// ② 若协商格式 ≠ 目标（`preferred` 或自动按 `PixelFormat::preferred`），
+    /// 携带阶段①分辨率/fps 用 Closest 重开为目标格式。重开失败回退原格式。
     pub fn new(
         index: CameraIndex,
         requested_format: RequestedFormat,
+        preferred: Option<PixelFormat>,
         decoder: Decoder,
-    ) -> Result<Self, CameraError> {
-        let mut camera = Camera::new(index, requested_format)
+    ) -> Result<(Self, CameraInfo), CameraError> {
+        let mut camera = Camera::new(index.clone(), requested_format)
             .map_err(|e| CameraError::InitError(e.to_string()))?;
-
         camera
             .open_stream()
             .map_err(|e| CameraError::InitError(e.to_string()))?;
 
-        let format = camera.camera_format();
-        let (width, height) = (format.width(), format.height());
+        let fmt = camera.camera_format();
+        let (mut width, mut height, mut fps) = (fmt.width(), fmt.height(), fmt.frame_rate());
+        let mut current = PixelFormat::from_nokhwa(fmt.format()).unwrap_or(PixelFormat::Rgb);
 
-        let supported = camera.compatible_fourcc();
-        eprintln!(
-            "Camera format: {:?} {}x{} @{}fps decoder={:?}",
-            format.format(),
-            width,
-            height,
-            format.frame_rate(),
-            decoder
-        );
-        if let Ok(formats) = &supported {
-            eprintln!("Supported formats: {:?}", formats);
+        let mut supported: Vec<PixelFormat> = Vec::new();
+        match camera.compatible_camera_formats() {
+            Ok(formats) => {
+                for cf in formats {
+                    if let Some(pf) = PixelFormat::from_nokhwa(cf.format()) {
+                        if !supported.contains(&pf) {
+                            supported.push(pf);
+                        }
+                    }
+                }
+            }
+            Err(e) => eprintln!("compatible_camera_formats failed: {e}"),
+        }
+        supported.sort_by_key(|f| f.priority());
+
+        let desired = preferred
+            .filter(|p| supported.contains(p))
+            .or_else(|| PixelFormat::preferred(&supported));
+
+        if let Some(desired) = desired {
+            if desired != current {
+                if let Some(desired_ff) = desired.to_nokhwa() {
+                    drop(camera);
+                    let known_formats = [desired_ff];
+                    let req = RequestedFormat::with_formats(
+                        RequestedFormatType::Closest(CameraFormat::new(
+                            Resolution::new(width, height),
+                            desired_ff,
+                            fps,
+                        )),
+                        &known_formats,
+                    );
+                    camera = match Self::open(&index, req) {
+                        Some(cam) => cam,
+                        None => {
+                            eprintln!(
+                                "reopen with {} failed, falling back to original format",
+                                desired.name()
+                            );
+                            let mut cam = Camera::new(index.clone(), requested_format)
+                                .map_err(|e| CameraError::InitError(e.to_string()))?;
+                            cam.open_stream()
+                                .map_err(|e| CameraError::InitError(e.to_string()))?;
+                            cam
+                        }
+                    };
+                    let fmt = camera.camera_format();
+                    width = fmt.width();
+                    height = fmt.height();
+                    fps = fmt.frame_rate();
+                    current = PixelFormat::from_nokhwa(fmt.format()).unwrap_or(PixelFormat::Rgb);
+                }
+            }
         }
 
-        Ok(Self {
-            camera,
+        eprintln!(
+            "Camera format: {} {}x{} @{}fps decoder={:?} supported={:?}",
+            current.name(),
             width,
             height,
-            read_elapsed: Duration::ZERO,
-        })
+            fps,
+            decoder,
+            supported
+                .iter()
+                .map(|f| f.name())
+                .collect::<Vec<_>>()
+        );
+
+        Ok((
+            Self {
+                camera,
+                width,
+                height,
+                read_elapsed: Duration::ZERO,
+            },
+            CameraInfo {
+                width,
+                height,
+                fps,
+                current,
+                supported,
+            },
+        ))
+    }
+
+    fn open(index: &CameraIndex, req: RequestedFormat) -> Option<Camera> {
+        let mut cam = Camera::new(index.clone(), req).ok()?;
+        cam.open_stream().ok()?;
+        Some(cam)
     }
 
     pub fn resolution(&self) -> (u32, u32) {
@@ -79,41 +167,78 @@ impl CameraCapture {
         self.width = width;
         self.height = height;
 
-        let is_yuyv = buffer.source_frame_format() == nokhwa::utils::FrameFormat::YUYV;
-
-        if is_yuyv {
-            let expected_len = width as usize * height as usize * 2;
-            let raw = buffer.buffer();
-            if raw.len() < expected_len {
-                return Err(CameraError::FrameError(format!(
-                    "YUYV buffer too small: {} < {} ({}x{})",
-                    raw.len(),
-                    expected_len,
-                    width,
-                    height
-                )));
+        let payload = match PixelFormat::from_nokhwa(buffer.source_frame_format()) {
+            Some(PixelFormat::Yuyv) => {
+                let expected = width as usize * height as usize * 2;
+                let raw = buffer.buffer();
+                if raw.len() < expected {
+                    return Err(CameraError::FrameError(format!(
+                        "YUYV buffer too small: {} < {} ({}x{})",
+                        raw.len(),
+                        expected,
+                        width,
+                        height
+                    )));
+                }
+                FramePayload::Yuyv(raw[..expected].to_vec())
             }
-            Ok(Frame {
-                raw_yuyv: raw[..expected_len].to_vec(),
-                rgb_data: Vec::new(),
-                width,
-                height,
-                capture_ts,
-                read_elapsed,
-            })
-        } else {
-            let img = buffer
-                .decode_image::<nokhwa::pixel_format::RgbFormat>()
-                .map_err(|e| CameraError::FrameError(e.to_string()))?;
-            Ok(Frame {
-                raw_yuyv: Vec::new(),
-                width: img.width(),
-                height: img.height(),
-                rgb_data: img.to_vec(),
-                capture_ts,
-                read_elapsed,
-            })
-        }
+            Some(PixelFormat::Nv12) => {
+                if width % 2 != 0 || height % 2 != 0 {
+                    return Err(CameraError::FrameError(format!(
+                        "NV12 requires even dims, got {}x{}",
+                        width, height
+                    )));
+                }
+                let expected = width as usize * height as usize * 3 / 2;
+                let raw = buffer.buffer();
+                if raw.len() < expected {
+                    return Err(CameraError::FrameError(format!(
+                        "NV12 buffer too small: {} < {} ({}x{})",
+                        raw.len(),
+                        expected,
+                        width,
+                        height
+                    )));
+                }
+                FramePayload::Nv12(raw[..expected].to_vec())
+            }
+            Some(PixelFormat::Jpeg) => FramePayload::Jpeg(buffer.buffer().to_vec()),
+            Some(PixelFormat::Bgr) => {
+                let expected = width as usize * height as usize * 3;
+                let raw = buffer.buffer();
+                if raw.len() < expected {
+                    return Err(CameraError::FrameError(format!(
+                        "RAWBGR buffer too small: {} < {} ({}x{})",
+                        raw.len(),
+                        expected,
+                        width,
+                        height
+                    )));
+                }
+                FramePayload::Bgr(raw[..expected].to_vec())
+            }
+            // 未知/不支持格式：交给 nokhwa CPU 转 RGB（慢路径兜底）。
+            _ => {
+                let img = buffer
+                    .decode_image::<nokhwa::pixel_format::RgbFormat>()
+                    .map_err(|e| CameraError::FrameError(e.to_string()))?;
+                return Ok(Frame {
+                    payload: FramePayload::Rgb(img.to_vec()),
+                    width: img.width(),
+                    height: img.height(),
+                    capture_ts,
+                    read_elapsed,
+                });
+            }
+        };
+
+        Ok(Frame {
+            payload,
+            width,
+            height,
+            capture_ts,
+            read_elapsed,
+        })
     }
 }
 
@@ -124,8 +249,7 @@ impl Drop for CameraCapture {
 }
 
 pub struct Frame {
-    raw_yuyv: Vec<u8>,
-    rgb_data: Vec<u8>,
+    payload: FramePayload,
     width: u32,
     height: u32,
     capture_ts: Option<Duration>,
@@ -141,12 +265,12 @@ impl Frame {
         self.height
     }
 
-    pub fn raw_yuyv(&self) -> &[u8] {
-        &self.raw_yuyv
+    pub fn payload(&self) -> &FramePayload {
+        &self.payload
     }
 
-    pub fn rgb_data(&self) -> &[u8] {
-        &self.rgb_data
+    pub fn format_name(&self) -> &'static str {
+        self.payload.name()
     }
 
     /// MF 样本时间戳（自 UNIX_EPOCH）。注意部分驱动的样本时间戳基于

@@ -599,9 +599,12 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "egui",
+ "image",
  "nokhwa",
  "pollster",
  "wgpu",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

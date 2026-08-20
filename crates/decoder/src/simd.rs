@@ -12,14 +12,13 @@ pub fn decode_yuyv_to_color32_simd(
 
     #[cfg(target_arch = "x86_64")]
     unsafe {
-        decode_yuyv_to_color32_avx2(src, pixels, width, height);
+        if std::arch::is_x86_feature_detected!("avx2") {
+            decode_yuyv_to_color32_avx2(src, pixels, width, height);
+            return;
+        }
     }
 
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let _ = (src, pixels, width, height);
-        panic!("SIMD 解码器仅支持 x86_64 架构");
-    }
+    super::decode_yuyv_to_color32_scalar(src, pixels, width, height);
 }
 
 #[cfg(target_arch = "x86_64")]

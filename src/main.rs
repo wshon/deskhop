@@ -10,11 +10,9 @@ use nokhwa::utils::{CameraIndex, RequestedFormat};
 
 mod utilization;
 use deskhop_mirror_camera::{
-    CameraCapture, SharedInterFrameInterval, SharedSwapBuffer, Stats, TimestampedFrame,
+    CameraCapture, CameraInfo, SharedInterFrameInterval, SharedSwapBuffer, Stats, TimestampedFrame,
 };
-use deskhop_mirror_decoder::{
-    DecodeResult, Decoder, FrameDecoder,
-};
+use deskhop_mirror_decoder::{DecodeResult, Decoder, FrameDecoder, PixelFormat};
 use utilization::{process_cpu_seconds, UtilizationSampler};
 
 struct DeskHopMirrorApp {
@@ -35,6 +33,10 @@ struct DeskHopMirrorApp {
     frame_decoder: Arc<std::sync::Mutex<FrameDecoder>>,
     camera_list: Vec<(String, CameraIndex)>,
     selected_camera: usize,
+    /// 采集线程写入的摄像头协商结果（实际格式 + 支持列表），供格式菜单与 HUD。
+    camera_info: Arc<std::sync::Mutex<Option<CameraInfo>>>,
+    /// 用户手动指定的摄像头格式（None = 自动选最快）。
+    selected_format: Option<PixelFormat>,
     paused: bool,
     show_hud: bool,
     show_toolbar: bool,
@@ -203,7 +205,12 @@ enum CmdId {
 }
 
 impl DeskHopMirrorApp {
-    fn new(_cc: &eframe::CreationContext<'_>, decoder: Decoder, auto_start: bool) -> Self {
+    fn new(
+        _cc: &eframe::CreationContext<'_>,
+        decoder: Decoder,
+        auto_start: bool,
+        selected_format: Option<PixelFormat>,
+    ) -> Self {
         let frame_buffer = Arc::new(SharedSwapBuffer::new());
         let camera_running = Arc::new(AtomicBool::new(false));
         let camera_fps = Arc::new(CameraFpsCounter::new());
@@ -229,6 +236,8 @@ impl DeskHopMirrorApp {
             frame_decoder: Arc::new(std::sync::Mutex::new(FrameDecoder::new(decoder))),
             camera_list,
             selected_camera: 0,
+            camera_info: Arc::new(std::sync::Mutex::new(None)),
+            selected_format,
             paused: false,
             show_hud: false,
             show_toolbar: true,
@@ -258,6 +267,8 @@ impl DeskHopMirrorApp {
         let decoder_shared = self.decoder_shared.clone();
         let egui_ctx = ctx.clone();
         let frame_decoder = self.frame_decoder.clone();
+        let camera_info = self.camera_info.clone();
+        let selected_format = self.selected_format;
         let index = self
             .camera_list
             .get(self.selected_camera)
@@ -266,19 +277,21 @@ impl DeskHopMirrorApp {
 
         let handle = std::thread::spawn(move || {
             let decoder = Decoder::from_u8(decoder_shared.load(Ordering::Relaxed));
-            let mut cam = match CameraCapture::new(
+            let (mut cam, info) = match CameraCapture::new(
                 index,
                 RequestedFormat::new::<RgbFormat>(
                     nokhwa::utils::RequestedFormatType::AbsoluteHighestResolution,
                 ),
+                selected_format,
                 decoder,
             ) {
-                Ok(cam) => cam,
+                Ok(v) => v,
                 Err(e) => {
                     eprintln!("Camera init error: {e}");
                     return;
                 }
             };
+            *camera_info.lock().unwrap() = Some(info);
 
             let (_width, _height) = cam.resolution();
             running.store(true, Ordering::SeqCst);
@@ -293,16 +306,22 @@ impl DeskHopMirrorApp {
 
                         let width = frame.width();
                         let height = frame.height();
+                        let format_name = frame.format_name();
 
                         let mut fd = frame_decoder.lock().unwrap();
                         fd.set_kind(Decoder::from_u8(decoder_shared.load(Ordering::Relaxed)));
                         let t_decode = Instant::now();
-                        let result = if !frame.raw_yuyv().is_empty() {
-                            fd.decode_yuyv(frame.raw_yuyv(), width, height)
-                        } else {
-                            DecodeResult::Pixels(FrameDecoder::rgb_to_pixels(frame.rgb_data()))
-                        };
+                        let result = fd.decode_frame(frame.payload(), width, height);
                         drop(fd);
+
+                        // 驱动可能谎报协商格式：以每帧实际负载为准更新。
+                        {
+                            let actual = frame.payload().format();
+                            let mut guard = camera_info.lock().unwrap();
+                            if let Some(info) = guard.as_mut() {
+                                info.current = actual;
+                            }
+                        }
                         let (pixels, gpu_texture_index, gpu_textures_resized) = match result {
                             DecodeResult::Pixels(px) => (px, None, false),
                             DecodeResult::GpuTexture { texture_index, resized } => {
@@ -311,7 +330,7 @@ impl DeskHopMirrorApp {
                         };
 
                         frame_timing.record(
-                            if !frame.raw_yuyv().is_empty() { "YUYV" } else { "RGB" },
+                            format_name,
                             read_ms,
                             t_decode.elapsed().as_secs_f32() * 1000.0,
                             t0.elapsed().as_secs_f32() * 1000.0,
@@ -603,6 +622,37 @@ impl DeskHopMirrorApp {
             }
         });
 
+        let supported: Vec<PixelFormat> = self
+            .camera_info
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|i| i.supported.clone())
+            .unwrap_or_default();
+        let selected_format = self.selected_format;
+        ui.menu_button("Format", |ui| {
+            if ui
+                .selectable_label(selected_format.is_none(), "Auto (fastest)")
+                .clicked()
+            {
+                self.selected_format = None;
+                self.reset_stats();
+                self.restart_for_camera(ctx);
+                ui.close_menu();
+            }
+            for f in supported {
+                if ui
+                    .selectable_label(selected_format == Some(f), f.name())
+                    .clicked()
+                {
+                    self.selected_format = Some(f);
+                    self.reset_stats();
+                    self.restart_for_camera(ctx);
+                    ui.close_menu();
+                }
+            }
+        });
+
         ui.separator();
 
         ui.menu_button("Display", |ui| {
@@ -836,8 +886,9 @@ impl eframe::App for DeskHopMirrorApp {
 }
 
 /// 单解码器基准：采集 + 解码运行 `seconds` 秒，返回统计摘要。
-/// `res` 为 Some((w,h)) 时用 Exact 请求该分辨率（默认 AbsoluteHighestResolution）。
-fn bench_single(seconds: f64, decoder: Decoder, res: Option<(u32, u32)>) -> String {
+/// `res` 为 Some((w,h)) 时用 Exact 请求该分辨率（默认 AbsoluteHighestResolution）；
+/// `format` 为 Some 时优先以该格式重开摄像头（None = 自动选最快）。
+fn bench_single(seconds: f64, decoder: Decoder, res: Option<(u32, u32)>, format: Option<PixelFormat>) -> String {
     let mut frame_decoder = FrameDecoder::new(decoder);
     if decoder == Decoder::Gpu {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
@@ -866,8 +917,8 @@ fn bench_single(seconds: f64, decoder: Decoder, res: Option<(u32, u32)>) -> Stri
         ),
     };
 
-    let mut cam = match CameraCapture::new(CameraIndex::default(), requested, decoder) {
-        Ok(c) => c,
+    let (mut cam, _info) = match CameraCapture::new(CameraIndex::default(), requested, format, decoder) {
+        Ok(v) => v,
         Err(e) => return format!("decoder={:12} camera init failed: {e}", decoder),
     };
 
@@ -881,9 +932,7 @@ fn bench_single(seconds: f64, decoder: Decoder, res: Option<(u32, u32)>) -> Stri
         match cam.next_frame() {
             Ok(frame) => {
                 let (w, h) = (frame.width(), frame.height());
-                if !frame.raw_yuyv().is_empty() {
-                    frame_decoder.decode_yuyv(frame.raw_yuyv(), w, h);
-                }
+                frame_decoder.decode_frame(frame.payload(), w, h);
                 frames += 1;
                 frame_ms_sum += t_frame.elapsed().as_secs_f64() * 1000.0;
             }
@@ -909,8 +958,13 @@ fn bench_single(seconds: f64, decoder: Decoder, res: Option<(u32, u32)>) -> Stri
     )
 }
 
-/// CLI 基准入口：`--bench [seconds] [nokhwa|scalar|simd|gpu|all] [width] [height]`。
-fn run_benchmark(seconds: f64, decoder: Option<Decoder>, res: Option<(u32, u32)>) {
+/// CLI 基准入口：`--bench [seconds] [nokhwa|scalar|simd|gpu|all] [width] [height] [yuyv|nv12|mjpeg|bgr|rgb]`。
+fn run_benchmark(
+    seconds: f64,
+    decoder: Option<Decoder>,
+    res: Option<(u32, u32)>,
+    format: Option<PixelFormat>,
+) {
     let decoders: Vec<Decoder> = match decoder {
         Some(d) => vec![d],
         None => vec![Decoder::Nokhwa, Decoder::Scalar, Decoder::Simd, Decoder::Gpu],
@@ -925,7 +979,7 @@ fn run_benchmark(seconds: f64, decoder: Option<Decoder>, res: Option<(u32, u32)>
     );
     println!("{}", "-".repeat(66));
     for d in decoders {
-        println!("{}", bench_single(seconds, d, res));
+        println!("{}", bench_single(seconds, d, res, format));
     }
 }
 
@@ -955,16 +1009,28 @@ fn main() -> eframe::Result<()> {
             },
             _ => None,
         };
-        run_benchmark(seconds, decoder, res);
+        let format = match args.get(pos + 5).map(|s| s.as_str()) {
+            None => None,
+            Some(name) => match PixelFormat::from_name(name) {
+                Some(f) => Some(f),
+                None => {
+                    eprintln!("unknown format '{name}' (use yuyv/nv12/mjpeg/bgr/rgb)");
+                    return Ok(());
+                }
+            },
+        };
+        run_benchmark(seconds, decoder, res, format);
         return Ok(());
     }
 
     tracing_subscriber::fmt::init();
 
     // GUI 参数：--decoder <nokhwa|scalar|simd|gpu> 指定初始解码器；
+    // --format <yuyv|nv12|mjpeg|bgr|rgb> 指定初始摄像头格式（默认自动选最快）；
     // --camera / --no-camera 控制启动后是否自动开启摄像头（默认不开启）。
     let mut decoder = Decoder::Scalar;
     let mut auto_start = false;
+    let mut selected_format: Option<PixelFormat> = None;
     {
         let mut i = 1;
         while i < args.len() {
@@ -986,6 +1052,20 @@ fn main() -> eframe::Result<()> {
                         };
                     }
                 }
+                "--format" => {
+                    i += 1;
+                    if let Some(name) = args.get(i) {
+                        match PixelFormat::from_name(name) {
+                            Some(f) => selected_format = Some(f),
+                            None => {
+                                eprintln!(
+                                    "unknown format '{name}' (use yuyv/nv12/mjpeg/bgr/rgb)"
+                                );
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
                 "--camera" => auto_start = true,
                 "--no-camera" => auto_start = false,
                 _ => {}
@@ -1002,6 +1082,13 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "DeskHop Mirror",
         options,
-        Box::new(move |cc| Ok(Box::new(DeskHopMirrorApp::new(cc, decoder, auto_start)))),
+        Box::new(move |cc| {
+            Ok(Box::new(DeskHopMirrorApp::new(
+                cc,
+                decoder,
+                auto_start,
+                selected_format,
+            )))
+        }),
     )
 }
