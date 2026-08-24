@@ -81,6 +81,8 @@ typedef struct {
 
     uint8_t lock_disables_screensaver;
 
+    uint8_t fast_config; // Allow HID (WebHID) configuration in normal mode, without the virtual disk
+
     output_t output[NUM_SCREENS];
     uint32_t _reserved;
 

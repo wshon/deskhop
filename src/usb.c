@@ -44,9 +44,10 @@ void tud_hid_set_report_cb(uint8_t instance,
 
     /* We received a report on the config report ID */
     if (instance == ITF_NUM_HID_VENDOR && report_id == REPORT_ID_VENDOR) {
-        /* Security - only if config mode is enabled are we allowed to do anything. While the report_id
-           isn't even advertised when not in config mode, security must always be explicit and never assume */
-        if (!global_state.config_mode_active)
+        /* Security - only if config mode is enabled, or fast config is enabled in normal mode,
+           are we allowed to do anything. While the report_id isn't even advertised when not in
+           config mode (and not in fast-config mode), security must always be explicit and never assume */
+        if (!global_state.config_mode_active && !global_state.config.fast_config)
             return;
 
         /* We insist on a fixed size packet. No overflows. */

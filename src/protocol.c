@@ -59,6 +59,7 @@ const field_map_t api_field_map[] = {
     { 76, false, UINT8,  1, offsetof(device_t, config.enforce_ports) },
     { 77, false, UINT16, 2, offsetof(device_t, config.jump_threshold) },
     { 78, false, UINT8,  1, offsetof(device_t, config.lock_disables_screensaver) },
+    { 84, false, UINT8,  1, offsetof(device_t, config.fast_config) },
 
     /* Firmware */
     { 79, true,  UINT16, 2, offsetof(device_t, _running_fw.version) },

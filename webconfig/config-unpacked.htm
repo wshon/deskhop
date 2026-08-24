@@ -924,6 +924,12 @@ img {
   <input class="api" type="checkbox" name="name78" data-type="uint8" data-key="78"
   onchange="valueChangedHandler(this)" />
 </div>
+<label class=""> Advanced</label>
+<div class="clearfix">
+  <label class="label-inline"> Fast Config (HID, no disk)</label>
+  <input class="api" type="checkbox" name="name84" data-type="uint8" data-key="84"
+  onchange="valueChangedHandler(this)" />
+</div>
           <input type="submit" value="Save" id="submitButton">
         </div>
         <div class="column">
@@ -1029,7 +1035,10 @@ async function connectHandler() {
     return;
 
   var devices = await navigator.hid.requestDevice({
-    filters: [{ vendorId: 0x2e8a, productId: 0x107c, usagePage: 0xff00, usage: 0x10 }]
+    filters: [
+      { vendorId: 0x2e8a, productId: 0x107c, usagePage: 0xff00, usage: 0x10 },
+      { vendorId: 0x1209, productId: 0xc000, usagePage: 0xff00, usage: 0x10 }
+    ]
   });
 
   device = devices[0];

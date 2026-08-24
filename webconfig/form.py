@@ -39,6 +39,9 @@ CONFIG_ = [
 
     FormField(1004, "Screen Lock", elem="label"),
     FormField(78, "Lock Disables Screensaver", None, {}, "uint8", "checkbox"),
+
+    FormField(1005, "Advanced", elem="label"),
+    FormField(84, "Fast Config (HID, no disk)", None, {}, "uint8", "checkbox"),
 ]
 
 OUTPUT_ = [

@@ -53,7 +53,7 @@ uint8_t const desc_hid_report_vendor[] = {TUD_HID_REPORT_DESC_VENDOR_CTRL(HID_RE
 // Application return pointer to descriptor
 // Descriptor contents must exist long enough for transfer to complete
 uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance) {
-    if (global_state.config_mode_active)
+    if (global_state.config_mode_active || global_state.config.fast_config)
         if (instance == ITF_NUM_HID_VENDOR)
             return desc_hid_report_vendor;
 
@@ -172,16 +172,20 @@ uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
 
 #define ITF_NUM_TOTAL 2
 #define ITF_NUM_TOTAL_CONFIG 4
+#define ITF_NUM_TOTAL_NORMAL_VENDOR 3
 #define CONFIG_TOTAL_LEN (TUD_CONFIG_DESC_LEN + 2 * TUD_HID_DESC_LEN)
 #define CONFIG_TOTAL_LEN_CFG (TUD_CONFIG_DESC_LEN + 3 * TUD_HID_DESC_LEN + TUD_MSC_DESC_LEN)
+#define CONFIG_TOTAL_LEN_NORMAL_VENDOR (TUD_CONFIG_DESC_LEN + 3 * TUD_HID_DESC_LEN)
 
 #else
 #define ITF_NUM_CDC 4
 #define ITF_NUM_TOTAL 3
 #define ITF_NUM_TOTAL_CONFIG 5
+#define ITF_NUM_TOTAL_NORMAL_VENDOR 4
 
 #define CONFIG_TOTAL_LEN (TUD_CONFIG_DESC_LEN + 2 * TUD_HID_DESC_LEN + TUD_CDC_DESC_LEN)
 #define CONFIG_TOTAL_LEN_CFG (TUD_CONFIG_DESC_LEN + 3 * TUD_HID_DESC_LEN + TUD_MSC_DESC_LEN + TUD_CDC_DESC_LEN)
+#define CONFIG_TOTAL_LEN_NORMAL_VENDOR (TUD_CONFIG_DESC_LEN + 3 * TUD_HID_DESC_LEN + TUD_CDC_DESC_LEN)
 
 #define EPNUM_CDC_NOTIF  0x85
 #define EPNUM_CDC_OUT    0x06
@@ -210,6 +214,43 @@ uint8_t const desc_configuration[] = {
                        EPNUM_HID_REL_M,
                        CFG_TUD_HID_EP_BUFSIZE,
                        1),
+#ifdef DH_DEBUG
+    // Interface number, string index, EP notification address and size, EP data address (out, in) and size.
+    TUD_CDC_DESCRIPTOR(
+        ITF_NUM_CDC, STRID_DEBUG, EPNUM_CDC_NOTIF, 8, EPNUM_CDC_OUT, EPNUM_CDC_IN, CFG_TUD_CDC_EP_BUFSIZE),
+#endif
+};
+
+/* Fast config: normal mode with vendor HID interface exposed (for WebHID configuration), but no virtual disk */
+uint8_t const fast_config[] = {
+    // Config number, interface count, string index, total length, attribute, power in mA
+    TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL_NORMAL_VENDOR, 0, CONFIG_TOTAL_LEN_NORMAL_VENDOR, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 500),
+
+    // Interface number, string index, protocol, report descriptor len, EP In address, size & polling interval
+    TUD_HID_DESCRIPTOR(ITF_NUM_HID,
+                        STRID_PRODUCT,
+                        HID_ITF_PROTOCOL_NONE,
+                        sizeof(desc_hid_report),
+                        EPNUM_HID,
+                        CFG_TUD_HID_EP_BUFSIZE,
+                        1),
+
+    TUD_HID_DESCRIPTOR(ITF_NUM_HID_REL_M,
+                        STRID_MOUSE,
+                        HID_ITF_PROTOCOL_NONE,
+                        sizeof(desc_hid_report_relmouse),
+                        EPNUM_HID_REL_M,
+                        CFG_TUD_HID_EP_BUFSIZE,
+                        1),
+
+    TUD_HID_DESCRIPTOR(ITF_NUM_HID_VENDOR,
+                        STRID_VENDOR,
+                        HID_ITF_PROTOCOL_NONE,
+                        sizeof(desc_hid_report_vendor),
+                        EPNUM_HID_VENDOR,
+                        CFG_TUD_HID_EP_BUFSIZE,
+                        1),
+
 #ifdef DH_DEBUG
     // Interface number, string index, EP notification address and size, EP data address (out, in) and size.
     TUD_CDC_DESCRIPTOR(
@@ -263,6 +304,8 @@ uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
 
     if (global_state.config_mode_active)
         return desc_configuration_config;
+    else if (global_state.config.fast_config)
+        return fast_config;
     else
         return desc_configuration;
 }
