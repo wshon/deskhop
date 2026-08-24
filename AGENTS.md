@@ -31,11 +31,15 @@ crates/
 ├── camera/              # CameraCapture（两阶段格式协商）、Frame/FramePayload、双缓冲、Stats
 └── decoder/
     ├── lib.rs           # Decoder/PixelFormat 矩阵、FramePayload、FrameDecoder 统一接口、测试
-    ├── scalar.rs        # BT.601 标量 YUYV→Color32
-    ├── simd.rs          # AVX2 YUYV→Color32（运行时检测，无 AVX2 回退 scalar）
-    ├── nv12.rs          # NV12→Color32 scalar + AVX2
-    ├── pack.rs          # RGB/BGR→Color32 打包 scalar + AVX2
-    └── gpu.rs           # GpuDecoder：compute shader YUYV→RGB，零拷贝纹理输出
+    ├── yuyv.rs          # YUYV→Color32 标量（BT.601）+ SIMD 共享尾部处理
+    ├── nv12.rs          # NV12→Color32 标量（2×2 共享 UV）
+    ├── rgb.rs / bgr.rs  # RGB/BGR→Color32 标量打包
+    ├── jpeg.rs          # MJPEG→RGB（zune-jpeg，Nokhwa/mozjpeg 对照）
+    ├── simd/            # AVX2 内核（运行时检测，无 AVX2 回退标量）
+    │   ├── mod.rs       # 各格式 simd wrapper：检测 + 回退分发
+    │   ├── yuyv.rs / nv12.rs / pack.rs
+    └── gpu/
+        └── mod.rs       # GpuDecoder：compute shader YUYV→RGB，零拷贝纹理输出
 ```
 
 ### 格式×实现矩阵

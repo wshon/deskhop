@@ -1,29 +1,8 @@
-#[inline]
-pub fn decode_yuyv_to_color32_simd(
-    src: &[u8],
-    pixels: &mut [egui::Color32],
-    width: usize,
-    height: usize,
-) {
-    let pixel_count = width * height;
-    if pixels.len() < pixel_count {
-        return;
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        if std::arch::is_x86_feature_detected!("avx2") {
-            decode_yuyv_to_color32_avx2(src, pixels, width, height);
-            return;
-        }
-    }
-
-    super::decode_yuyv_to_color32_scalar(src, pixels, width, height);
-}
+//! YUYV AVX2 内核（8 像素/轮），由 `simd/mod.rs` 的运行时检测包装调用。
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn decode_yuyv_to_color32_avx2(
+pub(super) unsafe fn decode_yuyv_to_color32_avx2(
     src: &[u8],
     pixels: &mut [egui::Color32],
     width: usize,
@@ -139,7 +118,7 @@ unsafe fn decode_yuyv_to_color32_avx2(
         dst_idx += 8;
     }
 
-    super::decode_yuyv_tail(src, pixels, &mut src_idx, &mut dst_idx, pixel_count);
+    crate::yuyv::decode_yuyv_tail(src, pixels, &mut src_idx, &mut dst_idx, pixel_count);
 
     if dst_idx < pixel_count {
         panic!(

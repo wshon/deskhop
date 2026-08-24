@@ -1,14 +1,20 @@
-pub mod scalar;
-pub mod simd;
+pub mod bgr;
 pub mod gpu;
+pub mod jpeg;
 pub mod nv12;
-pub mod pack;
+pub mod rgb;
+pub mod simd;
+pub mod yuyv;
 
-pub use scalar::decode_yuyv_to_color32_scalar;
-pub use simd::decode_yuyv_to_color32_simd;
+pub use bgr::bgr_to_color32;
 pub use gpu::GpuDecoder;
-pub use nv12::{decode_nv12_to_color32_scalar, decode_nv12_to_color32_simd};
-pub use pack::{bgr_to_color32_simd, rgb_to_color32_simd};
+pub use nv12::decode_nv12_to_color32_scalar;
+pub use rgb::rgb_to_color32;
+pub use simd::{
+    bgr_to_color32_simd, decode_nv12_to_color32_simd, decode_yuyv_to_color32_simd,
+    rgb_to_color32_simd,
+};
+pub use yuyv::decode_yuyv_to_color32_scalar;
 
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -157,67 +163,6 @@ impl Decoder {
         } else {
             format.supported_decoders()[0]
         }
-    }
-}
-
-pub fn rgb_to_color32(rgb: &[u8], dst: &mut [egui::Color32]) {
-    let n = dst.len();
-    debug_assert!(rgb.len() >= n * 3);
-    let dst_bytes = bytemuck::cast_slice_mut::<egui::Color32, u8>(dst);
-    for i in 0..n {
-        dst_bytes[i * 4] = rgb[i * 3];
-        dst_bytes[i * 4 + 1] = rgb[i * 3 + 1];
-        dst_bytes[i * 4 + 2] = rgb[i * 3 + 2];
-        dst_bytes[i * 4 + 3] = 255;
-    }
-}
-
-pub fn bgr_to_color32(bgr: &[u8], dst: &mut [egui::Color32]) {
-    let n = dst.len();
-    debug_assert!(bgr.len() >= n * 3);
-    let dst_bytes = bytemuck::cast_slice_mut::<egui::Color32, u8>(dst);
-    for i in 0..n {
-        dst_bytes[i * 4] = bgr[i * 3 + 2];
-        dst_bytes[i * 4 + 1] = bgr[i * 3 + 1];
-        dst_bytes[i * 4 + 2] = bgr[i * 3];
-        dst_bytes[i * 4 + 3] = 255;
-    }
-}
-
-pub fn decode_yuyv_tail(
-    src: &[u8],
-    pixels: &mut [egui::Color32],
-    src_idx: &mut usize,
-    dst_idx: &mut usize,
-    pixel_count: usize,
-) {
-    while *dst_idx < pixel_count && *src_idx + 4 <= src.len() {
-        let y0 = src[*src_idx] as i32;
-        let u = src[*src_idx + 1] as i32;
-        let y1 = src[*src_idx + 2] as i32;
-        let v = src[*src_idx + 3] as i32;
-        *src_idx += 4;
-
-        let c298 = (y0 - 16) * 298;
-        let d = u - 128;
-        let e = v - 128;
-
-        let r = ((c298 + 409 * e + 128) >> 8).clamp(0, 255) as u32;
-        let g = ((c298 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u32;
-        let b = ((c298 + 516 * d + 128) >> 8).clamp(0, 255) as u32;
-        pixels[*dst_idx] = egui::Color32::from_rgb(r as u8, g as u8, b as u8);
-        *dst_idx += 1;
-
-        if *dst_idx >= pixel_count {
-            break;
-        }
-
-        let c2982 = (y1 - 16) * 298;
-        let r2 = ((c2982 + 409 * e + 128) >> 8).clamp(0, 255) as u32;
-        let g2 = ((c2982 - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u32;
-        let b2 = ((c2982 + 516 * d + 128) >> 8).clamp(0, 255) as u32;
-        pixels[*dst_idx] = egui::Color32::from_rgb(r2 as u8, g2 as u8, b2 as u8);
-        *dst_idx += 1;
     }
 }
 
@@ -378,28 +323,9 @@ impl FrameDecoder {
         let kind = self.kind.effective_for(PixelFormat::Jpeg);
         let n = (width as usize) * (height as usize);
         let mut pixels = vec![egui::Color32::BLACK; n];
-        let rgb: Result<Vec<u8>, String> = match kind {
-            Decoder::Nokhwa => nokhwa::Buffer::new(
-                nokhwa::utils::Resolution::new(width, height),
-                jpeg,
-                nokhwa::utils::FrameFormat::MJPEG,
-            )
-            .decode_image::<nokhwa::pixel_format::RgbFormat>()
-            .map(|img| img.to_vec())
-            .map_err(|e| e.to_string()),
-            _ => std::panic::catch_unwind(|| {
-                let mut dec = zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpeg));
-                dec.decode()
-            })
-            .unwrap_or_else(|_| Err(zune_jpeg::errors::DecodeErrors::FormatStatic("decoder panicked")))
-            .map_err(|e| e.to_string()),
-        };
+        let rgb = jpeg::decode_jpeg_to_rgb(jpeg, width, height, kind == Decoder::Nokhwa);
         match rgb {
-            Ok(rgb) => {
-                self.rgb_buf.clear();
-                self.rgb_buf.extend_from_slice(&rgb);
-                rgb_to_color32_simd(&self.rgb_buf, &mut pixels);
-            }
+            Ok(rgb) => rgb_to_color32_simd(&rgb, &mut pixels),
             Err(e) => eprintln!("MJPEG decode failed: {e}"),
         }
         DecodeResult::Pixels(pixels)
