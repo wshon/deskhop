@@ -129,3 +129,27 @@ GPU 测试需要 wgpu 适配器（CI 环境如无 GPU 会失败）。
 - AVX2 路径均运行时 `is_x86_feature_detected` 检测，非 AVX2 自动回退 scalar
 - `compatible_fourcc` 最多返回 2 项，格式列表必须用 `compatible_camera_formats()`
 - `--bench` 模式独立创建 wgpu device，不走 egui 渲染
+- HID 下发（mirror mouse）：需 DeskHop 端 Vendor HID 接口可见（配置模式或固件 `fast_config=1`）
+
+## HID 下发（Mirror Mouse）
+
+`src/hid.rs` 用纯 `windows-sys` 绑定（无 C 依赖，SetupAPI 枚举 + `HidD_SetOutputReport`/`WriteFile` 发送）直连 DeskHop 的 Vendor HID 接口：
+
+- 设备识别：Usage Page 0xFF00 / Usage 0x10（即固件 Vendor 接口）；VID/PID 随模式不同：
+  配置模式 0x2E8A/0x107C，普通模式 + `fast_config` 0x1209/0xC000。
+- 工具栏新增 "DeskHop HID" 组：Refresh 枚举、设备下拉、Connect/Disconnect、Target(A/B)、
+  "Mirror Mouse" 开关与状态文本。启动时自动枚举一次。
+- 发送协议（reportId=6 前缀 + 12 字节 raw packet，共 13 字节）：
+  `[0x06, 0xAA, 0x55, 26, target, buttons, xL,xH, yL,yH, wheel, reserved, checksum]`
+  checksum = data 8 字节 XOR；包类型 26 = 固件 `MIRROR_MOUSE_MSG`。
+- 坐标换算：鼠标在画面矩形（`canvas_rect`，draw_canvas 记录）内的相对位置 →
+  clamp 到 [0,1] → ×32767（`hid::MAX_SCREEN_COORD`）；左/右/中键 → buttons 位 0/1/2；
+  仅当 (x, y, buttons) 变化时才发送。
+- 固件侧行为见 deskhop 仓库 AGENTS.md：目标板收到后复用绝对鼠标输出路径；
+  非目标板经 UART 原样转发。
+
+windows-sys 需要的 features：`Win32_Storage_FileSystem`、`Win32_Security`（CreateFileW）、
+`Win32_System_IO`（WriteFile）、`Win32_Devices_HumanInterfaceDevice`、
+`Win32_Devices_DeviceAndDriverInstallation`、`Win32_Foundation`。注意 0.61 中 HID 布尔函数返回
+`bool`，`HANDLE/HWND/HDEVINFO` 中 HANDLE 是 `*mut c_void` 而 HDEVINFO 是 `isize`，
+`PHIDP_PREPARSED_DATA` 也是 `isize`——传参别用整型 0 当空指针。
