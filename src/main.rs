@@ -8,11 +8,13 @@ use eframe::egui::{self, TextureOptions, Vec2};
 use nokhwa::pixel_format::RgbFormat;
 use nokhwa::utils::{CameraIndex, RequestedFormat};
 
+mod hid;
 mod utilization;
 use deskhop_mirror_camera::{
     CameraCapture, CameraInfo, SharedInterFrameInterval, SharedSwapBuffer, Stats, TimestampedFrame,
 };
 use deskhop_mirror_decoder::{DecodeResult, Decoder, FrameDecoder, PixelFormat};
+use hid::{HidDeviceEntry, HidManager};
 use utilization::{process_cpu_seconds, UtilizationSampler};
 
 struct DeskHopMirrorApp {
@@ -50,6 +52,17 @@ struct DeskHopMirrorApp {
     cpu_usage: f32,
     gpu_usage: f32,
     auto_start: bool,
+    /// DeskHop Vendor HID 下发（mirror mouse）：设备管理器与 UI 状态。
+    hid: HidManager,
+    hid_entries: Vec<HidDeviceEntry>,
+    hid_selected: usize,
+    /// 目标板：0 = OUTPUT_A，1 = OUTPUT_B（默认控制另一侧）。
+    hid_target: u8,
+    mirror_mouse_enabled: bool,
+    last_mirror_sent: Option<(i16, i16, u8)>,
+    hid_status: String,
+    /// 最近一帧画面在窗口中的矩形，用于把鼠标位置换算为绝对坐标。
+    canvas_rect: Option<egui::Rect>,
 }
 
 struct FPSCounter {
@@ -251,6 +264,14 @@ impl DeskHopMirrorApp {
             cpu_usage: 0.0,
             gpu_usage: 0.0,
             auto_start,
+            hid: HidManager::new(),
+            hid_entries: HidManager::enumerate(),
+            hid_selected: 0,
+            hid_target: 1,
+            mirror_mouse_enabled: false,
+            last_mirror_sent: None,
+            hid_status: String::new(),
+            canvas_rect: None,
         }
     }
 
@@ -501,6 +522,72 @@ impl DeskHopMirrorApp {
                 {
                     self.execute_cmd(CmdId::ToggleFullscreen, ctx);
                 }
+
+                ui.separator();
+
+                // DeskHop HID 下发：设备选择 / 连接 / 目标板 / mirror mouse 开关。
+                ui.label("DeskHop HID:");
+                if ui.button("Refresh").clicked() {
+                    self.hid_entries = HidManager::enumerate();
+                    self.hid_selected = self.hid_selected.min(self.hid_entries.len().saturating_sub(1));
+                    self.last_mirror_sent = None;
+                }
+
+                let sel_text = self
+                    .hid_entries
+                    .get(self.hid_selected)
+                    .map(|d| format!("DeskHop {:04X}:{:04X}", d.vendor_id, d.product_id))
+                    .unwrap_or_else(|| "No device".to_string());
+                egui::ComboBox::from_id_salt("hid_select")
+                    .selected_text(sel_text)
+                    .show_ui(ui, |ui| {
+                        for (i, d) in self.hid_entries.iter().enumerate() {
+                            let name =
+                                format!("DeskHop {:04X}:{:04X} #{}", d.vendor_id, d.product_id, i + 1);
+                            ui.selectable_value(&mut self.hid_selected, i, name);
+                        }
+                    });
+
+                if self.hid.is_connected() {
+                    if ui.button("Disconnect").clicked() {
+                        self.hid.disconnect();
+                        self.mirror_mouse_enabled = false;
+                        self.last_mirror_sent = None;
+                        self.hid_status.clear();
+                    }
+                } else if ui.button("Connect").clicked() {
+                    match self.hid_entries.get(self.hid_selected) {
+                        Some(d) => match self.hid.connect(&d.path) {
+                            Ok(()) => {
+                                self.hid_status = format!(
+                                    "connected {:04X}:{:04X}",
+                                    d.vendor_id, d.product_id
+                                );
+                                self.last_mirror_sent = None;
+                            }
+                            Err(e) => self.hid_status = e,
+                        },
+                        None => self.hid_status = "no device selected".to_string(),
+                    }
+                }
+
+                ui.label("Target:");
+                egui::ComboBox::from_id_salt("hid_target")
+                    .selected_text(if self.hid_target == 0 { "A" } else { "B" })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.hid_target, 0, "A");
+                        ui.selectable_value(&mut self.hid_target, 1, "B");
+                    });
+
+                ui.toggle_value(&mut self.mirror_mouse_enabled, "Mirror Mouse");
+
+                if !self.hid_status.is_empty() {
+                    ui.label(
+                        egui::RichText::new(&self.hid_status)
+                            .small()
+                            .color(egui::Color32::GRAY),
+                    );
+                }
             });
             ui.add_space(2.0);
         });
@@ -529,6 +616,7 @@ impl DeskHopMirrorApp {
                 if let (Some(tid), Some(isz)) = (texture_id, img_size) {
                     let fitted = fit_keep_aspect(avail, isz);
                     let rect = egui::Rect::from_center_size(ui.max_rect().center(), fitted);
+                    self.canvas_rect = Some(rect);
                     ui.painter().image(
                         tid,
                         rect,
@@ -882,6 +970,49 @@ impl eframe::App for DeskHopMirrorApp {
         }
 
         self.draw_canvas(ctx);
+
+        // Mirror mouse：把鼠标在画面上的相对位置换算为绝对坐标（0..32767），
+        // 经 Vendor HID 以 MIRROR_MOUSE_MSG 下发到目标板；坐标或按键变化时才发送。
+        if self.mirror_mouse_enabled && self.hid.is_connected() {
+            let (hover, primary, secondary, middle) = ctx.input(|i| {
+                (
+                    i.pointer.hover_pos(),
+                    i.pointer.button_down(egui::PointerButton::Primary),
+                    i.pointer.button_down(egui::PointerButton::Secondary),
+                    i.pointer.button_down(egui::PointerButton::Middle),
+                )
+            });
+
+            if let (Some(rect), Some(p)) = (self.canvas_rect, hover) {
+                if rect.width() > 0.0 && rect.height() > 0.0 {
+                    let nx = ((p.x - rect.min.x) / rect.width()).clamp(0.0, 1.0);
+                    let ny = ((p.y - rect.min.y) / rect.height()).clamp(0.0, 1.0);
+                    let x = (nx * hid::MAX_SCREEN_COORD as f32) as i16;
+                    let y = (ny * hid::MAX_SCREEN_COORD as f32) as i16;
+
+                    let mut buttons = 0u8;
+                    if primary {
+                        buttons |= 1; // left
+                    }
+                    if secondary {
+                        buttons |= 2; // right
+                    }
+                    if middle {
+                        buttons |= 4; // middle
+                    }
+
+                    if self.last_mirror_sent != Some((x, y, buttons)) {
+                        match self
+                            .hid
+                            .send_mirror_mouse(self.hid_target, buttons, x, y, 0)
+                        {
+                            Ok(()) => self.last_mirror_sent = Some((x, y, buttons)),
+                            Err(e) => self.hid_status = e,
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -24,7 +24,7 @@ thiserror = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wgpu = "22.1.0"
-windows-sys = { version = "0.61", features = ["Win32_System_Performance", "Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Performance", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_IO", "Win32_Devices_HumanInterfaceDevice", "Win32_Devices_DeviceAndDriverInstallation"] }
 deskhop-mirror-camera = { path = "crates/camera" }
 deskhop-mirror-decoder = { path = "crates/decoder" }
 
