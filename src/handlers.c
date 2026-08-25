@@ -192,6 +192,46 @@ void handle_mouse_abs_uart_msg(uart_packet_t *packet, device_t *state) {
     state->last_activity[BOARD_ROLE] = time_us_64();
 }
 
+/* Process an absolute mouse injection command received over the vendor HID interface.
+ * Packet data layout (8 bytes):
+ *   [0]     target board (OUTPUT_A = 0, OUTPUT_B = 1)
+ *   [1]     buttons
+ *   [2..3]  x (int16 LE, absolute, 0..MAX_SCREEN_COORD)
+ *   [4..5]  y (int16 LE, absolute)
+ *   [6]     wheel
+ *   [7]     reserved
+ *
+ * If this board is the target, apply the coordinates locally, reusing the standard absolute
+ * mouse output path (queue_mouse_report -> process_mouse_queue_task -> tud_mouse_report).
+ * Otherwise forward the command verbatim to the other board over UART, which then applies it.
+ * This lets a host on one side drive the *other* computer's mouse (and vice versa). */
+void handle_mirror_mouse_msg(uart_packet_t *packet, device_t *state) {
+    uint8_t target  = packet->data[0];
+    uint8_t buttons = packet->data[1];
+    int16_t x = (int16_t)(packet->data[2] | (packet->data[3] << 8));
+    int16_t y = (int16_t)(packet->data[4] | (packet->data[5] << 8));
+    int8_t  wheel = (int8_t)packet->data[6];
+
+    if (target == state->board_role) {
+        mouse_report_t report = {
+            .buttons = buttons,
+            .x = x,
+            .y = y,
+            .wheel = wheel,
+            .mode = ABSOLUTE,
+        };
+
+        state->pointer_x     = x;
+        state->pointer_y     = y;
+        state->mouse_buttons = buttons;
+        queue_mouse_report(&report, state);
+        state->last_activity[BOARD_ROLE] = time_us_64();
+    } else {
+        /* Forward to the other board, which will apply it on its side */
+        queue_packet(packet->data, MIRROR_MOUSE_MSG, PACKET_DATA_LENGTH);
+    }
+}
+
 /* Function handles request to switch output  */
 void handle_output_select_msg(uart_packet_t *packet, device_t *state) {
     state->active_output = packet->data[0];

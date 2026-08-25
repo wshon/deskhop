@@ -87,6 +87,29 @@ webconfig/
 - 行为注意：修改 `fast_config` 后需**重启**才会重新枚举出 Vendor 接口；关闭后要等重启才移除。
   首次开启建议先进配置模式 Web UI 勾选保存，重启后即常驻普通模式可直连。
 
+## 已添加功能：MIRROR_MOUSE_MSG（跨机绝对鼠标注入 / "mirror mouse"）
+
+- 目的：让一端（如跑 deskhop-mirror 的电脑）通过自定义 HID 下发绝对鼠标坐标，控制**另一端**电脑的鼠标；
+  B 收到后复用现有绝对鼠标输出逻辑（queue_mouse_report → tud_mouse_report，ABSOLUTE）。A↔B 对称。
+- 新增包类型 `MIRROR_MOUSE_MSG = 26`（`src/include/protocol.h`），handler 在 `handlers.c`
+  `handle_mirror_mouse_msg`，并注册进 `uart.c` 的 `uart_handler[]`，且加入 `utils.c`
+  `validate_packet` 白名单（因此需 Vendor HID 暴露：配置模式或 `fast_config` 开启）。
+- 包数据布局（PACKET_DATA_LENGTH = 8 字节）：
+  - `[0]` target 板：`OUTPUT_A=0` / `OUTPUT_B=1`（目标板，即要被控制的电脑那一侧）
+  - `[1]` buttons
+  - `[2..3]` x（int16 LE，绝对坐标，0..MAX_SCREEN_COORD=32767）
+  - `[4..5]` y（int16 LE，绝对坐标）
+  - `[6]` wheel
+  - `[7]` 保留
+- 收包板逻辑：若 `target == 本板 board_role` → 本地应用（设置 pointer_x/y、mouse_buttons，
+  queue_mouse_report 输出绝对报告）；否则 `queue_packet(data, MIRROR_MOUSE_MSG, ...)` 原样转发 UART 给另一板，
+  另一板收到后 `target` 命中即本地应用。这样不必在包里区分“谁转发”，自动对称。
+- **Host（deskhop-mirror）发送格式**（复用 Vendor HID / WebHID 通道，reportId=6，12 字节 raw packet）：
+  `[0xAA,0x55, 26, target, buttons, xL,xH, yL,yH, wheel, reserved, checksum]`
+  - checksum = 对 data 8 字节做 XOR（见 `utils.c::calc_checksum` / `write_raw_packet`）。
+  - 即与 WebHID 配置包同构（参考 `webconfig/templates/script.js` 的 `makeReport`）。
+  - 必须在 Vendor HID 接口存在时才能发（配置模式，或普通模式且 `fast_config=1`）。
+
 ## 其它提示
 
 - 安全模型（原作者刻意设计）：普通模式下不暴露 Vendor 接口；`fast_config` 是显式授权开关，默认关。

@@ -89,6 +89,7 @@ const uart_handler_t uart_handler[] = {
 
     {.type = HEARTBEAT_MSG, .handler = handle_heartbeat_msg},
     {.type = PROXY_PACKET_MSG, .handler = handle_proxy_msg},
+    {.type = MIRROR_MOUSE_MSG, .handler = handle_mirror_mouse_msg},
 };
 
 void process_packet(uart_packet_t *packet, device_t *state) {
