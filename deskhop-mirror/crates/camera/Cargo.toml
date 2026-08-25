@@ -1,0 +1,10 @@
+[package]
+name = "deskhop-mirror-camera"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+nokhwa = { version = "0.10", features = ["input-native"] }
+thiserror = "1.0"
+deskhop-mirror-decoder = { path = "../decoder" }
+egui = "0.29"

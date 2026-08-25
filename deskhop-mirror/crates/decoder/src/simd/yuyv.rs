@@ -1,0 +1,129 @@
+//! YUYV AVX2 内核（8 像素/轮），由 `simd/mod.rs` 的运行时检测包装调用。
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn decode_yuyv_to_color32_avx2(
+    src: &[u8],
+    pixels: &mut [egui::Color32],
+    width: usize,
+    height: usize,
+) {
+    use std::arch::x86_64::*;
+
+    let pixel_count = width * height;
+    let mut src_idx = 0;
+    let mut dst_idx = 0;
+
+    let y_shuf = _mm_set_epi8(
+        -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
+        14i8, 12i8, 10i8, 8i8, 6i8, 4i8, 2i8, 0i8,
+    );
+    let u_shuf = _mm_set_epi8(
+        -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
+        -128i8, -128i8, -128i8, -128i8, 13i8, 9i8, 5i8, 1i8,
+    );
+    let v_shuf = _mm_set_epi8(
+        -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8, -128i8,
+        -128i8, -128i8, -128i8, -128i8, 15i8, 11i8, 7i8, 3i8,
+    );
+    let uv_perm = _mm256_setr_epi32(0, 0, 1, 1, 2, 2, 3, 3);
+    let c16 = _mm256_set1_epi32(16);
+    let c128 = _mm256_set1_epi32(128);
+    let c298 = _mm256_set1_epi32(298);
+    let c409 = _mm256_set1_epi32(409);
+    let c100 = _mm256_set1_epi32(100);
+    let c208 = _mm256_set1_epi32(208);
+    let c516 = _mm256_set1_epi32(516);
+    let czero = _mm256_setzero_si256();
+    let c255 = _mm256_set1_epi32(255);
+
+    while dst_idx + 8 <= pixel_count && src_idx + 16 <= src.len() {
+        let chunk = _mm_loadu_si128(src.as_ptr().add(src_idx) as *const __m128i);
+        src_idx += 16;
+
+        let y_shufed = _mm_shuffle_epi8(chunk, y_shuf);
+        let u_shufed = _mm_shuffle_epi8(chunk, u_shuf);
+        let v_shufed = _mm_shuffle_epi8(chunk, v_shuf);
+
+        let y32 = _mm256_cvtepu8_epi32(y_shufed);
+        let u32 = _mm256_permutevar8x32_epi32(_mm256_cvtepu8_epi32(u_shufed), uv_perm);
+        let v32 = _mm256_permutevar8x32_epi32(_mm256_cvtepu8_epi32(v_shufed), uv_perm);
+
+        let y_sub = _mm256_sub_epi32(y32, c16);
+        let d = _mm256_sub_epi32(u32, c128);
+        let e = _mm256_sub_epi32(v32, c128);
+
+        let c298_v = _mm256_mullo_epi32(y_sub, c298);
+
+        let r = _mm256_srai_epi32(
+            _mm256_add_epi32(_mm256_add_epi32(c298_v, _mm256_mullo_epi32(e, c409)), c128),
+            8,
+        );
+        let g = _mm256_srai_epi32(
+            _mm256_add_epi32(
+                _mm256_sub_epi32(
+                    _mm256_sub_epi32(c298_v, _mm256_mullo_epi32(d, c100)),
+                    _mm256_mullo_epi32(e, c208),
+                ),
+                c128,
+            ),
+            8,
+        );
+        let b = _mm256_srai_epi32(
+            _mm256_add_epi32(
+                _mm256_mullo_epi32(d, c516),
+                _mm256_add_epi32(c298_v, c128),
+            ),
+            8,
+        );
+
+        let r_c = _mm256_min_epi32(_mm256_max_epi32(r, czero), c255);
+        let g_c = _mm256_min_epi32(_mm256_max_epi32(g, czero), c255);
+        let b_c = _mm256_min_epi32(_mm256_max_epi32(b, czero), c255);
+
+        let dst_ptr = pixels.as_mut_ptr().add(dst_idx);
+
+        let r_lo = _mm256_castsi256_si128(r_c);
+        let g_lo = _mm256_castsi256_si128(g_c);
+        let b_lo = _mm256_castsi256_si128(b_c);
+        *dst_ptr.add(0) = egui::Color32::from_rgb(
+            _mm_extract_epi32(r_lo, 0) as u8, _mm_extract_epi32(g_lo, 0) as u8,
+            _mm_extract_epi32(b_lo, 0) as u8);
+        *dst_ptr.add(1) = egui::Color32::from_rgb(
+            _mm_extract_epi32(r_lo, 1) as u8, _mm_extract_epi32(g_lo, 1) as u8,
+            _mm_extract_epi32(b_lo, 1) as u8);
+        *dst_ptr.add(2) = egui::Color32::from_rgb(
+            _mm_extract_epi32(r_lo, 2) as u8, _mm_extract_epi32(g_lo, 2) as u8,
+            _mm_extract_epi32(b_lo, 2) as u8);
+        *dst_ptr.add(3) = egui::Color32::from_rgb(
+            _mm_extract_epi32(r_lo, 3) as u8, _mm_extract_epi32(g_lo, 3) as u8,
+            _mm_extract_epi32(b_lo, 3) as u8);
+
+        let r_hi = _mm256_extracti128_si256(r_c, 1);
+        let g_hi = _mm256_extracti128_si256(g_c, 1);
+        let b_hi = _mm256_extracti128_si256(b_c, 1);
+        *dst_ptr.add(4) = egui::Color32::from_rgb(
+            _mm_extract_epi32(r_hi, 0) as u8, _mm_extract_epi32(g_hi, 0) as u8,
+            _mm_extract_epi32(b_hi, 0) as u8);
+        *dst_ptr.add(5) = egui::Color32::from_rgb(
+            _mm_extract_epi32(r_hi, 1) as u8, _mm_extract_epi32(g_hi, 1) as u8,
+            _mm_extract_epi32(b_hi, 1) as u8);
+        *dst_ptr.add(6) = egui::Color32::from_rgb(
+            _mm_extract_epi32(r_hi, 2) as u8, _mm_extract_epi32(g_hi, 2) as u8,
+            _mm_extract_epi32(b_hi, 2) as u8);
+        *dst_ptr.add(7) = egui::Color32::from_rgb(
+            _mm_extract_epi32(r_hi, 3) as u8, _mm_extract_epi32(g_hi, 3) as u8,
+            _mm_extract_epi32(b_hi, 3) as u8);
+
+        dst_idx += 8;
+    }
+
+    crate::yuyv::decode_yuyv_tail(src, pixels, &mut src_idx, &mut dst_idx, pixel_count);
+
+    if dst_idx < pixel_count {
+        panic!(
+            "YUYV decode incomplete: expected {} pixels, got {}",
+            pixel_count, dst_idx
+        );
+    }
+}
