@@ -458,17 +458,21 @@ impl DeskHopMirrorApp {
         self.e2e_stats.reset();
     }
 
-    /// 顶部传统菜单栏：与右键菜单共用同一组菜单构建函数，功能完全同步。
+    /// 顶部传统菜单栏：与右键菜单渲染同一棵菜单树（draw_menus），功能完全同步。
     fn draw_toolbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-            egui::menu::bar(ui, |ui| {
-                ui.menu_button("Camera", |ui| self.draw_camera_menu(ui, ctx));
-                ui.menu_button("Decoder", |ui| self.draw_decoder_menu(ui, ctx));
-                ui.menu_button("Format", |ui| self.draw_format_menu(ui, ctx));
-                ui.menu_button("Display", |ui| self.draw_display_menu(ui, ctx));
-                ui.menu_button("DeskHop", |ui| self.draw_deskhop_menu(ui));
-            });
+            egui::menu::bar(ui, |ui| self.draw_menus(ui, ctx));
         });
+    }
+
+    /// 完整菜单树：Camera / Decoder / Format / Display / DeskHop，
+    /// 顶部菜单栏与右键菜单共用，保证功能同步。
+    fn draw_menus(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.menu_button("Camera", |ui| self.draw_camera_menu(ui, ctx));
+        ui.menu_button("Decoder", |ui| self.draw_decoder_menu(ui, ctx));
+        ui.menu_button("Format", |ui| self.draw_format_menu(ui, ctx));
+        ui.menu_button("Display", |ui| self.draw_display_menu(ui, ctx));
+        ui.menu_button("DeskHop", |ui| self.draw_deskhop_menu(ui));
     }
 
     /* ==================== 菜单内容（菜单栏与右键菜单共用） ==================== */
@@ -702,17 +706,9 @@ impl DeskHopMirrorApp {
     }
 
     /// 右键菜单：包含工具栏的全部功能与显示设置，通过 CmdId 统一路由。
-    /// 右键菜单：与顶部菜单栏共用同一组菜单构建函数，功能完全同步。
+    /// 右键菜单：与顶部菜单栏渲染同一棵菜单树，保持嵌套子菜单结构。
     fn draw_context_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        self.draw_camera_menu(ui, ctx);
-        ui.separator();
-        self.draw_decoder_menu(ui, ctx);
-        ui.separator();
-        self.draw_format_menu(ui, ctx);
-        ui.separator();
-        self.draw_display_menu(ui, ctx);
-        ui.separator();
-        self.draw_deskhop_menu(ui);
+        self.draw_menus(ui, ctx);
     }
 
     /// 在画面左上角叠加半透明状态面板。文本每 ~250ms 重建一次，数值不会
