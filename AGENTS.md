@@ -3,6 +3,20 @@
 > 本文件为本地开发笔记，用于避免重复踩坑。**不要提交到上游仓库**（可加进 .gitignore）。
 > 项目本体：https://github.com/hrvach/deskhop （Fast Desktop Switching KVM，C / RP2040 Pico / TinyUSB）。
 
+## 仓库布局（重要）
+
+`deskhop-mirror/` 是以 git subtree 方式并入的 Windows 摄像头镜像工具（Rust/egui，
+通过 Vendor HID 向本固件下发 mirror mouse 绝对坐标）。其开发笔记见
+`deskhop-mirror/AGENTS.md`，构建用 `cargo run --release`（在子目录内执行）。
+
+从原仓库同步更新：
+```bash
+git fetch mirror
+git subtree pull --prefix=deskhop-mirror mirror egui
+```
+（remote `mirror` 指向原 deskhop-mirror 仓库；原始独立副本仍保留在 `C:\Users\wshon\ws\deskhop-mirror`。）
+
+
 ## 这是什么
 
 - 双 RP2040 Pico 通过 UART + 数字隔离器互联的 KVM 切换器固件。
