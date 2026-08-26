@@ -101,7 +101,7 @@ webconfig/
 ## 已添加功能：fast_config（普通模式直接 HID 配置）
 
 - 含义：普通模式下也暴露 Vendor HID 接口（用于 WebHID 配置），**但不带虚拟磁盘(MSC)**。
-- 开关：`config.fast_config`（默认 0/关闭）。对应字段表 `idx 84`。Web UI 复选框 "Fast Config (HID, no disk)"。
+- 开关：`config.fast_config`（默认 1/开启）。对应字段表 `idx 84`。Web UI 复选框 "Fast Config (HID, no disk)"。
 - 实现要点：
   - `usb_descriptors.c` 新增描述符 `fast_config[]`（HID0 + 相对鼠标 + Vendor HID，无 MSC），
     非 debug 接口数 3，debug 含 CDC 为 4。选择逻辑：
@@ -141,7 +141,8 @@ webconfig/
 
 ## 其它提示
 
-- 安全模型（原作者刻意设计）：普通模式下不暴露 Vendor 接口；`fast_config` 是显式授权开关，默认关。
+- 安全模型（原作者刻意设计）：普通模式下不暴露 Vendor 接口；`fast_config` 是显式授权开关，默认开
+  （本地 fork 改动：`defaults.c` 中 `.fast_config = 1`，上游原为 0/关闭，注意与上游合并时保留）。
 - `validate_packet` 白名单：`FLASH_LED/GET_VAL/GET_ALL_VALS/SET_VAL/WIPE_CONFIG/SAVE_CONFIG/REBOOT/PROXY`。
 - 调试构建 `DH_DEBUG` 会多一个 CDC 接口（接口号 +1，描述符长度要同步加 `TUD_CDC_DESC_LEN`），
   新增描述符时务必同时处理 `#ifdef DH_DEBUG` 分支。

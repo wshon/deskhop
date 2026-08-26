@@ -62,5 +62,5 @@ const config_t default_config = {
     .kbd_led_as_indicator = KBD_LED_AS_INDICATOR,
     .jump_threshold = JUMP_THRESHOLD,
     .lock_disables_screensaver = LOCK_DISABLES_SCREENSAVER,
-    .fast_config = 0,
+    .fast_config = 1, /* 默认开启：普通模式直接暴露 Vendor HID（无虚拟磁盘） */
 };
