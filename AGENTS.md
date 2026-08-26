@@ -9,16 +9,27 @@
 通过 Vendor HID 向本固件下发 mirror mouse 绝对坐标）。其开发笔记见
 `deskhop-mirror/AGENTS.md`，构建用 `cargo run --release`（在子目录内执行）。
 
-从原仓库同步更新（remote `mirror` → https://git.wshon.com/wshon/deskhop-mirror）：
-```bash
-# 若在原独立副本里改了代码，先推到服务器：
-cd C:\Users\wshon\ws\deskhop-mirror; git push
+**日常开发直接在 `deskhop-mirror/` 子目录进行**，提交到本仓库后用 subtree push 同步回服务器：
 
-# 再同步进本仓库子目录：
-git fetch mirror
-git subtree pull --prefix=deskhop-mirror mirror egui
+```bash
+# 1) 正常修改 deskhop-mirror/ 子目录，在本仓库提交：
+git add deskhop-mirror && git commit -m "..."
+
+# 2) 拆分出子目录相关提交并推送到 git.wshon.com/wshon/deskhop-mirror 的 egui 分支：
+git subtree push --prefix=deskhop-mirror mirror egui
+
+# 3) （可选）让原独立副本对齐：
+cd C:\Users\wshon\ws\deskhop-mirror; git pull
 ```
-（原始独立副本仍保留在 `C:\Users\wshon\ws\deskhop-mirror`，其 origin 即上述 git.wshon.com 仓库。）
+
+若同时在独立副本（或网页端）产生了新提交，先合入再推送，避免分叉：
+```bash
+git fetch mirror
+git subtree pull --prefix=deskhop-mirror mirror egui   # 解决冲突后正常提交，再执行 subtree push
+```
+
+remote `mirror` → https://git.wshon.com/wshon/deskhop-mirror；原始独立副本仍保留在
+`C:\Users\wshon\ws\deskhop-mirror`。注意 subtree push 每次会重算拆分，子目录历史大时略慢属正常。
 
 
 ## 这是什么
