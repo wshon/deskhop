@@ -153,3 +153,8 @@ windows-sys 需要的 features：`Win32_Storage_FileSystem`、`Win32_Security`�
 `Win32_Devices_DeviceAndDriverInstallation`、`Win32_Foundation`。注意 0.61 中 HID 布尔函数返回
 `bool`，`HANDLE/HWND/HDEVINFO` 中 HANDLE 是 `*mut c_void` 而 HDEVINFO 是 `isize`，
 `PHIDP_PREPARSED_DATA` 也是 `isize`——传参别用整型 0 当空指针。
+`SP_DEVICE_INTERFACE_DETAIL_DATA_W.cbSize` 必须等于 C 的 `sizeof`（=8，含尾部对齐）；
+误传 4 会全部失败于 ERROR_INVALID_USER_BUFFER(1784)，表现为"扫不到任何设备"。
+
+CLI 诊断：`cargo run --release -- --hid-scan` 列出本机全部 HID 顶层集合
+（VID:PID / usage page / usage），DeskHop vendor 行会标注 `<== DeskHop vendor`。
