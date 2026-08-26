@@ -33,6 +33,9 @@ pub const VENDOR_REPORT_ID: u8 = 6;
 pub const MIRROR_MOUSE_MSG: u8 = 26;
 /// Coordinate space the firmware uses for absolute mouse (0..MAX_SCREEN_COORD).
 pub const MAX_SCREEN_COORD: i32 = 32767;
+/// DeskHop vendor HID collection: Usage Page 0xFF00, Usage 0x10.
+pub const DESKHOP_USAGE_PAGE: u16 = 0xFF00;
+pub const DESKHOP_USAGE: u16 = 0x10;
 
 /// GUID_DEVINTERFACE_HID
 const GUID_DEVINTERFACE_HID: GUID = GUID {
@@ -112,82 +115,15 @@ impl HidManager {
     /// Enumerate HID devices that expose the DeskHop vendor collection
     /// (Usage Page 0xFF00, Usage 0x10).
     pub fn enumerate() -> Vec<HidDeviceEntry> {
-        let mut out = Vec::new();
-
-        let dev_info = unsafe {
-            SetupDiGetClassDevsW(
-                &GUID_DEVINTERFACE_HID,
-                null_mut(),
-                null_mut(),
-                DIGCF_DEVICEINTERFACE | DIGCF_PRESENT,
-            )
-        };
-        if (dev_info as usize) == INVALID_HANDLE_VALUE as usize {
-            return out;
-        }
-
-        let mut index: u32 = 0;
-        loop {
-            let mut didata: SP_DEVICE_INTERFACE_DATA = unsafe { zeroed() };
-            didata.cbSize = size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
-
-            let ok = unsafe {
-                SetupDiEnumDeviceInterfaces(dev_info, null_mut(), &GUID_DEVINTERFACE_HID, index, &mut didata)
-            };
-            if ok == 0 {
-                break;
-            }
-
-            // First call: learn the required buffer size.
-            let mut required: u32 = 0;
-            unsafe {
-                SetupDiGetDeviceInterfaceDetailW(
-                    dev_info,
-                    &didata,
-                    null_mut(),
-                    0,
-                    &mut required,
-                    null_mut(),
-                );
-            }
-            if required == 0 {
-                index += 1;
-                continue;
-            }
-
-            let mut buf: Vec<u8> = vec![0u8; required as usize];
-            let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
-            unsafe {
-                (*detail).cbSize = size_of::<u32>() as u32; // only the DWORD cbSize field
-            }
-
-            let ok = unsafe {
-                SetupDiGetDeviceInterfaceDetailW(
-                    dev_info,
-                    &didata,
-                    detail,
-                    required,
-                    null_mut(),
-                    null_mut(),
-                )
-            };
-            if ok == 0 {
-                index += 1;
-                continue;
-            }
-
-            let path = unsafe { read_wide(&(*detail).DevicePath as *const u16) };
-            if let Some(entry) = open_and_describe(&path) {
-                out.push(entry);
-            }
-
-            index += 1;
-        }
-
-        unsafe {
-            SetupDiDestroyDeviceInfoList(dev_info);
-        }
-        out
+        scan_all()
+            .into_iter()
+            .filter(|d| d.usage_page == DESKHOP_USAGE_PAGE && d.usage == DESKHOP_USAGE)
+            .map(|d| HidDeviceEntry {
+                path: d.path,
+                vendor_id: d.vendor_id,
+                product_id: d.product_id,
+            })
+            .collect()
     }
 
     pub fn connect(&mut self, path: &str) -> Result<(), String> {
@@ -266,9 +202,95 @@ unsafe fn CreateFileW_fallback_write(
     WriteFile(h, buf as *const _, len, written, null_mut()) != 0
 }
 
-/// Open a HID device (read-only is enough to query attributes/caps) and, if it matches the
-/// DeskHop vendor collection, build a `HidDeviceEntry`.
-fn open_and_describe(path: &str) -> Option<HidDeviceEntry> {
+/// 一个 HID 顶层集合的原始信息（不过滤），用于诊断与 DeskHop 匹配。
+#[derive(Debug, Clone)]
+pub struct RawHidEntry {
+    pub path: String,
+    pub vendor_id: u16,
+    pub product_id: u16,
+    pub usage_page: u16,
+    pub usage: u16,
+}
+
+/// 枚举本机所有 HID 顶层集合（不做过滤）。`enumerate()` 在此基础上按
+/// DeskHop vendor collection (0xFF00/0x10) 过滤。
+pub fn scan_all() -> Vec<RawHidEntry> {
+    let mut out = Vec::new();
+
+    let dev_info = unsafe {
+        SetupDiGetClassDevsW(
+            &GUID_DEVINTERFACE_HID,
+            null_mut(),
+            null_mut(),
+            DIGCF_DEVICEINTERFACE | DIGCF_PRESENT,
+        )
+    };
+    if (dev_info as usize) == INVALID_HANDLE_VALUE as usize {
+        return out;
+    }
+
+    let mut index: u32 = 0;
+    loop {
+        let mut didata: SP_DEVICE_INTERFACE_DATA = unsafe { zeroed() };
+        didata.cbSize = size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
+
+        let ok = unsafe {
+            SetupDiEnumDeviceInterfaces(dev_info, null_mut(), &GUID_DEVINTERFACE_HID, index, &mut didata)
+        };
+        if ok == 0 {
+            break;
+        }
+
+        // First call: learn the required buffer size.
+        let mut required: u32 = 0;
+        unsafe {
+            SetupDiGetDeviceInterfaceDetailW(
+                dev_info,
+                &didata,
+                null_mut(),
+                0,
+                &mut required,
+                null_mut(),
+            );
+        }
+        if required == 0 {
+            index += 1;
+            continue;
+        }
+
+        let mut buf: Vec<u8> = vec![0u8; required as usize];
+        let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
+        unsafe {
+            // Must equal sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W) as computed by C
+            // (= 8 on both x86/x64 due to trailing padding); a wrong value fails with
+            // ERROR_INVALID_USER_BUFFER (1784).
+            (*detail).cbSize = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+        }
+
+        let ok = unsafe {
+            SetupDiGetDeviceInterfaceDetailW(dev_info, &didata, detail, required, null_mut(), null_mut())
+        };
+        if ok == 0 {
+            index += 1;
+            continue;
+        }
+
+        let path = unsafe { read_wide(&(*detail).DevicePath as *const u16) };
+        if let Some(entry) = probe(&path) {
+            out.push(entry);
+        }
+
+        index += 1;
+    }
+
+    unsafe {
+        SetupDiDestroyDeviceInfoList(dev_info);
+    }
+    out
+}
+
+/// Open a HID device (read-only is enough) and query its attributes + caps.
+fn probe(path: &str) -> Option<RawHidEntry> {
     let wpath = to_wide(path);
     let handle = unsafe {
         CreateFileW(
@@ -309,13 +331,15 @@ fn open_and_describe(path: &str) -> Option<HidDeviceEntry> {
         CloseHandle(handle);
     }
 
-    if !got_attr || usage_page != 0xFF00 || usage != 0x10 {
+    if !got_attr {
         return None;
     }
 
-    Some(HidDeviceEntry {
+    Some(RawHidEntry {
         path: path.to_string(),
         vendor_id: attr.VendorID,
         product_id: attr.ProductID,
+        usage_page,
+        usage,
     })
 }

@@ -1059,6 +1059,27 @@ fn run_benchmark(
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+
+    // HID 诊断：列出全部 HID 顶层集合，核对 DeskHop Vendor 接口是否被系统枚举。
+    if args.iter().any(|a| a == "--hid-scan") {
+        let devices = hid::scan_all();
+        println!("scanning HID top-level collections ... {} found", devices.len());
+        for d in &devices {
+            let deskhop = if d.usage_page == hid::DESKHOP_USAGE_PAGE
+                && d.usage == hid::DESKHOP_USAGE
+            {
+                "  <== DeskHop vendor"
+            } else {
+                ""
+            };
+            println!(
+                "{:04X}:{:04X}  page=0x{:04X} usage=0x{:02X}{}",
+                d.vendor_id, d.product_id, d.usage_page, d.usage, deskhop
+            );
+        }
+        return Ok(());
+    }
+
     if let Some(pos) = args.iter().position(|a| a == "--bench") {
         let seconds: f64 = args
             .get(pos + 1)
