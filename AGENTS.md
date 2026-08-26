@@ -9,12 +9,16 @@
 通过 Vendor HID 向本固件下发 mirror mouse 绝对坐标）。其开发笔记见
 `deskhop-mirror/AGENTS.md`，构建用 `cargo run --release`（在子目录内执行）。
 
-从原仓库同步更新：
+从原仓库同步更新（remote `mirror` → https://git.wshon.com/wshon/deskhop-mirror）：
 ```bash
+# 若在原独立副本里改了代码，先推到服务器：
+cd C:\Users\wshon\ws\deskhop-mirror; git push
+
+# 再同步进本仓库子目录：
 git fetch mirror
 git subtree pull --prefix=deskhop-mirror mirror egui
 ```
-（remote `mirror` 指向原 deskhop-mirror 仓库；原始独立副本仍保留在 `C:\Users\wshon\ws\deskhop-mirror`。）
+（原始独立副本仍保留在 `C:\Users\wshon\ws\deskhop-mirror`，其 origin 即上述 git.wshon.com 仓库。）
 
 
 ## 这是什么
