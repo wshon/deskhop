@@ -63,6 +63,14 @@ struct DeskHopMirrorApp {
     hid_status: String,
     /// 最近一帧画面在窗口中的矩形，用于把鼠标位置换算为绝对坐标。
     canvas_rect: Option<egui::Rect>,
+    /// 悬浮工具栏当前是否可见（顶边触发）
+    float_bar_visible: bool,
+    /// 上一帧工具栏矩形，用于 hover 判定与离开检测
+    float_bar_rect: Option<egui::Rect>,
+    /// 本帧指针是否位于本地 UI 区（触发条∪工具栏∪其弹层）
+    local_ui_hit: bool,
+    /// 上一帧的 local_ui_hit（吸收关闭弹层的最后一次点击）
+    local_ui_hit_prev: bool,
 }
 
 struct FPSCounter {
@@ -272,6 +280,10 @@ impl DeskHopMirrorApp {
             last_mirror_sent: None,
             hid_status: String::new(),
             canvas_rect: None,
+            float_bar_visible: false,
+            float_bar_rect: None,
+            local_ui_hit: false,
+            local_ui_hit_prev: false,
         }
     }
 
@@ -647,6 +659,89 @@ impl DeskHopMirrorApp {
         }
     }
 
+    /// 悬浮工具栏内容（顶边呼出，镜像期间的紧凑控制条）：所有输入只作用于
+    /// 本地 UI；☰ 内为完整菜单树（与顶部菜单栏同源）。
+    fn draw_float_bar_contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let running = self.camera_running.load(Ordering::SeqCst);
+        let play_label =
+            if self.paused { "Resume" } else if running { "Pause" } else { "Start" };
+        if ui.button(play_label).clicked() {
+            self.execute_cmd(CmdId::TogglePlay, ctx);
+        }
+
+        let connected = self.hid.is_connected();
+        ui.label(egui::RichText::new("●").color(if connected {
+            egui::Color32::from_rgb(0x4C, 0xAF, 0x50)
+        } else {
+            egui::Color32::GRAY
+        }));
+
+        let mut mirror_on = self.mirror_mouse_enabled;
+        let mirror_resp = ui.add_enabled(
+            connected,
+            egui::Button::new("Mirror Mouse").selected(mirror_on),
+        );
+        if mirror_resp.clicked() {
+            mirror_on = !mirror_on;
+        }
+        if mirror_on != self.mirror_mouse_enabled {
+            self.mirror_mouse_enabled = mirror_on;
+            self.last_mirror_sent = None;
+        }
+
+        if ui.selectable_label(self.hid_target == 0, "A").clicked() {
+            self.hid_target = 0;
+            self.last_mirror_sent = None;
+        }
+        if ui.selectable_label(self.hid_target == 1, "B").clicked() {
+            self.hid_target = 1;
+            self.last_mirror_sent = None;
+        }
+
+        if connected {
+            if ui.button("Disconnect").clicked() {
+                self.hid.disconnect();
+                self.mirror_mouse_enabled = false;
+                self.last_mirror_sent = None;
+                self.hid_status.clear();
+            }
+        } else if ui.button("Connect").clicked() {
+            if let Some(d) = self.hid_entries.get(self.hid_selected).cloned() {
+                match self.hid.connect(&d.path) {
+                    Ok(()) => {
+                        self.hid_status =
+                            format!("connected {:04X}:{:04X}", d.vendor_id, d.product_id);
+                        self.last_mirror_sent = None;
+                    }
+                    Err(e) => self.hid_status = e,
+                }
+            }
+        }
+
+        let mut hud_on = self.show_hud;
+        if ui.toggle_value(&mut hud_on, "HUD").changed() {
+            self.execute_cmd(CmdId::ToggleHud, ctx);
+        }
+
+        if ui
+            .button(if self.fullscreen { "Windowed" } else { "Fullscreen" })
+            .clicked()
+        {
+            self.execute_cmd(CmdId::ToggleFullscreen, ctx);
+        }
+
+        ui.separator();
+        ui.menu_button("☰", |ui| self.draw_menus(ui, ctx));
+
+        if !self.hid_status.is_empty() {
+            ui.label(
+                egui::RichText::new(&self.hid_status)
+                    .small()
+                    .color(egui::Color32::GRAY),
+            );
+        }
+    }
+
     /// 主画布：相机画面充满可用区域（保持宽高比、居中），并叠加 HUD。
     fn draw_canvas(&mut self, ctx: &egui::Context) {
         let show_hud = self.show_hud;
@@ -693,15 +788,61 @@ impl DeskHopMirrorApp {
                     });
                 }
 
-                // 右键菜单：覆盖整个画面区域
+                // 顶边触发条 + 悬浮工具栏：Mirror Mouse 镜像期间唯一的本地 UI
+                // 入口（仿远程桌面连接栏）。工具栏及其 ☰ 弹层上的输入全部本地
+                // 消费，HID 下发据此冻结（见 update 中 local_ui_hit 的消费）。
+                let screen = ui.max_rect();
+                let strip = egui::Rect::from_min_size(screen.min, egui::vec2(screen.width(), 5.0));
+                let _strip_resp =
+                    ui.interact(strip, egui::Id::new("mirror_top_strip"), egui::Sense::hover());
+                let pointer = ctx.input(|i| i.pointer.hover_pos());
+                let over_strip = pointer.is_some_and(|p| strip.expand(2.0).contains(p));
+                let over_bar = pointer
+                    .zip(self.float_bar_rect)
+                    .is_some_and(|(p, r)| r.expand(6.0).contains(p));
+
+                if over_strip {
+                    self.float_bar_visible = true;
+                }
+                if self.float_bar_visible && !over_bar && !over_strip {
+                    // 只有当指针明确回到画布内才隐藏（防止刚显示就被判定离开闪烁）
+                    if let Some(p) = pointer {
+                        if p.y > strip.bottom() + 8.0
+                            && self.float_bar_rect.is_some_and(|r| !r.contains(p))
+                        {
+                            self.float_bar_visible = false;
+                        }
+                    }
+                }
+
+                self.local_ui_hit = over_strip || over_bar;
+                if self.float_bar_visible {
+                    egui::Area::new(egui::Id::new("mirror_float_bar"))
+                        .order(egui::Order::Foreground)
+                        .anchor(egui::Align2::CENTER_TOP, [0.0, 0.0])
+                        .show(ctx, |ui| {
+                            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                self.draw_float_bar_contents(ui, ctx);
+                            });
+                            self.float_bar_rect = Some(ui.min_rect());
+                        });
+                    // 渲染了工具栏本身也算本地交互（覆盖首帧 rect 尚未记录的情况，
+                    // 并覆盖 ☰ 弹层打开的每一帧）
+                    self.local_ui_hit = true;
+                }
+
+                // 右键菜单：覆盖整个画面区域；镜像期间左右键需 100% 透传远端，
+                // 本地右键菜单整体禁用。
                 let resp = ui.interact(
                     ui.max_rect(),
                     egui::Id::new("canvas_context_menu"),
                     egui::Sense::click(),
                 );
-                resp.context_menu(|ui| {
-                    self.draw_context_menu(ui, ctx);
-                });
+                if !self.mirror_mouse_enabled {
+                    resp.context_menu(|ui| {
+                        self.draw_context_menu(ui, ctx);
+                    });
+                }
             });
     }
 
@@ -916,7 +1057,17 @@ impl eframe::App for DeskHopMirrorApp {
 
         // Mirror mouse：把鼠标在画面上的相对位置换算为绝对坐标（0..32767），
         // 经 Vendor HID 以 MIRROR_MOUSE_MSG 下发到目标板；坐标或按键变化时才发送。
-        if self.mirror_mouse_enabled && self.hid.is_connected() {
+        // 指针位于本地 UI 区（顶边触发条/悬浮工具栏/其弹层，含上一帧）时不透传：
+        // 位置与按键全部冻结不发，并清空 last_mirror_sent，
+        // 保证移回画布后第一帧立即重新同步绝对坐标。
+        let suppress = !self.mirror_mouse_enabled
+            || !self.hid.is_connected()
+            || self.local_ui_hit
+            || self.local_ui_hit_prev;
+
+        if suppress {
+            self.last_mirror_sent = None;
+        } else {
             let (hover, primary, secondary, middle) = ctx.input(|i| {
                 (
                     i.pointer.hover_pos(),
@@ -956,6 +1107,11 @@ impl eframe::App for DeskHopMirrorApp {
                 }
             }
         }
+
+        // draw_canvas 先于本段执行：local_ui_hit 同帧置位同帧消费；跨帧吸收
+        // 靠 prev。读完即清零，下一帧由 draw_canvas 重新置位。
+        self.local_ui_hit_prev = self.local_ui_hit;
+        self.local_ui_hit = false;
     }
 }
 
