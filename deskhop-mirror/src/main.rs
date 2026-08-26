@@ -71,6 +71,10 @@ struct DeskHopMirrorApp {
     local_ui_hit: bool,
     /// 上一帧的 local_ui_hit（吸收关闭弹层的最后一次点击）
     local_ui_hit_prev: bool,
+    /// 本帧（上一帧保留值用于判定的）☰ 菜单或右键菜单是否打开：打开时
+    /// 悬浮工具栏不隐藏、不把输入透传远端。egui 菜单走 LayerState::open_popups，
+    /// 不走 Memory::popup，故用闭包内置位自行跟踪。
+    menu_open: bool,
 }
 
 struct FPSCounter {
@@ -284,6 +288,7 @@ impl DeskHopMirrorApp {
             float_bar_rect: None,
             local_ui_hit: false,
             local_ui_hit_prev: false,
+            menu_open: false,
         }
     }
 
@@ -731,8 +736,11 @@ impl DeskHopMirrorApp {
             self.execute_cmd(CmdId::ToggleFullscreen, ctx);
         }
 
-        ui.separator();
-        ui.menu_button("☰", |ui| self.draw_menus(ui, ctx));
+            ui.separator();
+            ui.menu_button("☰", |ui| {
+                self.menu_open = true;
+                self.draw_menus(ui, ctx);
+            });
 
         if !self.hid_status.is_empty() {
             ui.label(
@@ -790,36 +798,43 @@ impl DeskHopMirrorApp {
                     });
                 }
 
-                // 顶边触发条 + 悬浮工具栏：Mirror Mouse 镜像期间唯一的本地 UI
-                // 入口（仿远程桌面连接栏）。工具栏及其 ☰ 弹层上的输入全部本地
-                // 消费，HID 下发据此冻结（见 update 中 local_ui_hit 的消费）。
+                // 顶边触发条 + 悬浮工具栏：镜像期间的本地 UI 入口（仿远程桌面连接栏）。
+                // 仅在顶部菜单栏隐藏、且没有任何菜单（☰/右键）打开时才显示；
+                // 工具栏及其弹层上的输入全部本地消费，HID 下发据此冻结
+                // （见 update 中 local_ui_hit 的消费）。
+                // egui 菜单走 LayerState::open_popups，不走 Memory::popup，
+                // 故用 self.menu_open 由菜单闭包内置位自行跟踪（取上一帧值判定）。
+                let menu_open_prev = self.menu_open;
+                self.menu_open = false;
+
                 let screen = ui.max_rect();
                 let strip = egui::Rect::from_min_size(screen.min, egui::vec2(screen.width(), 5.0));
                 let _strip_resp =
                     ui.interact(strip, egui::Id::new("mirror_top_strip"), egui::Sense::hover());
                 let pointer = ctx.input(|i| i.pointer.hover_pos());
-                let popup_open = ctx.memory(|m| m.any_popup_open());
                 let over_strip = pointer.is_some_and(|p| strip.expand(2.0).contains(p));
                 let over_bar = self.float_bar_visible
                     && pointer
                         .zip(self.float_bar_rect)
                         .is_some_and(|(p, r)| r.expand(6.0).contains(p));
 
-                if over_strip {
+                // 显示：顶边触发，且顶部菜单栏未显示、且当前无菜单打开
+                if over_strip && !self.show_toolbar && !menu_open_prev {
                     self.float_bar_visible = true;
                 }
-                // 弹层（☰ 菜单等）打开时不允许隐藏：否则鼠标移到弹层上会触发隐藏→
-                // 工具栏停止渲染→弹层崩塌，且此后 local_ui_hit 归零导致误把输入透传远端。
-                if self.float_bar_visible && !over_bar && !over_strip && !popup_open {
-                    // 只有当指针明确回到画布内才隐藏（防止刚显示就被判定离开闪烁）
-                    if let Some(p) = pointer {
-                        if p.y > strip.bottom() + 8.0
-                            && self.float_bar_rect.is_some_and(|r| !r.contains(p))
-                        {
-                            self.float_bar_visible = false;
-                            self.float_bar_rect = None;
-                        }
-                    }
+
+                // 隐藏：顶部菜单栏已显示（优先用原生菜单栏）→ 不再需要悬浮条；
+                // 或指针明确回到画布内且不在悬浮条/弹层（菜单打开时 menu_open_prev 为真）上。
+                let into_canvas = pointer.is_some_and(|p| {
+                    p.y > strip.bottom() + 8.0
+                        && self.float_bar_rect.is_some_and(|r| !r.contains(p))
+                });
+                let hide = self.float_bar_visible
+                    && (self.show_toolbar
+                        || (into_canvas && !over_bar && !over_strip && !menu_open_prev));
+                if hide {
+                    self.float_bar_visible = false;
+                    self.float_bar_rect = None;
                 }
 
                 self.local_ui_hit = over_strip || over_bar;
@@ -844,7 +859,7 @@ impl DeskHopMirrorApp {
                 }
 
                 // 右键菜单：覆盖整个画面区域；镜像期间左右键需 100% 透传远端，
-                // 本地右键菜单整体禁用。
+                // 本地右键菜单整体禁用。打开时置位 menu_open，使悬浮条保持可见且不透传。
                 let resp = ui.interact(
                     ui.max_rect(),
                     egui::Id::new("canvas_context_menu"),
@@ -852,6 +867,7 @@ impl DeskHopMirrorApp {
                 );
                 if !self.mirror_mouse_enabled {
                     resp.context_menu(|ui| {
+                        self.menu_open = true;
                         self.draw_context_menu(ui, ctx);
                     });
                 }
