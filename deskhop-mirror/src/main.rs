@@ -662,6 +662,7 @@ impl DeskHopMirrorApp {
     /// 悬浮工具栏内容（顶边呼出，镜像期间的紧凑控制条）：所有输入只作用于
     /// 本地 UI；☰ 内为完整菜单树（与顶部菜单栏同源）。
     fn draw_float_bar_contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.horizontal(|ui| {
         let running = self.camera_running.load(Ordering::SeqCst);
         let play_label =
             if self.paused { "Resume" } else if running { "Pause" } else { "Start" };
@@ -740,6 +741,7 @@ impl DeskHopMirrorApp {
                     .color(egui::Color32::GRAY),
             );
         }
+        });
     }
 
     /// 主画布：相机画面充满可用区域（保持宽高比、居中），并叠加 HUD。
@@ -796,21 +798,26 @@ impl DeskHopMirrorApp {
                 let _strip_resp =
                     ui.interact(strip, egui::Id::new("mirror_top_strip"), egui::Sense::hover());
                 let pointer = ctx.input(|i| i.pointer.hover_pos());
+                let popup_open = ctx.memory(|m| m.any_popup_open());
                 let over_strip = pointer.is_some_and(|p| strip.expand(2.0).contains(p));
-                let over_bar = pointer
-                    .zip(self.float_bar_rect)
-                    .is_some_and(|(p, r)| r.expand(6.0).contains(p));
+                let over_bar = self.float_bar_visible
+                    && pointer
+                        .zip(self.float_bar_rect)
+                        .is_some_and(|(p, r)| r.expand(6.0).contains(p));
 
                 if over_strip {
                     self.float_bar_visible = true;
                 }
-                if self.float_bar_visible && !over_bar && !over_strip {
+                // 弹层（☰ 菜单等）打开时不允许隐藏：否则鼠标移到弹层上会触发隐藏→
+                // 工具栏停止渲染→弹层崩塌，且此后 local_ui_hit 归零导致误把输入透传远端。
+                if self.float_bar_visible && !over_bar && !over_strip && !popup_open {
                     // 只有当指针明确回到画布内才隐藏（防止刚显示就被判定离开闪烁）
                     if let Some(p) = pointer {
                         if p.y > strip.bottom() + 8.0
                             && self.float_bar_rect.is_some_and(|r| !r.contains(p))
                         {
                             self.float_bar_visible = false;
+                            self.float_bar_rect = None;
                         }
                     }
                 }
@@ -821,7 +828,12 @@ impl DeskHopMirrorApp {
                         .order(egui::Order::Foreground)
                         .anchor(egui::Align2::CENTER_TOP, [0.0, 0.0])
                         .show(ctx, |ui| {
-                            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            // 平铺工具条（非弹出对话框样式）：深色半透明底，无边框阴影
+                            let frame = egui::Frame::default()
+                                .fill(egui::Color32::from_black_alpha(210))
+                                .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                                .rounding(6.0);
+                            frame.show(ui, |ui| {
                                 self.draw_float_bar_contents(ui, ctx);
                             });
                             self.float_bar_rect = Some(ui.min_rect());
