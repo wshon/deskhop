@@ -458,143 +458,188 @@ impl DeskHopMirrorApp {
         self.e2e_stats.reset();
     }
 
-    /// 顶部工具栏：开始/暂停、摄像头选择、解码器切换、HUD 开关与全屏。
+    /// 顶部传统菜单栏：与右键菜单共用同一组菜单构建函数，功能完全同步。
     fn draw_toolbar(&mut self, ctx: &egui::Context) {
-        let old_camera = self.selected_camera;
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-            ui.add_space(2.0);
-            ui.horizontal_wrapped(|ui| {
-                let running = self.camera_running.load(Ordering::SeqCst);
-                let label = if self.paused {
-                    "Resume"
-                } else if running {
-                    "Pause"
-                } else {
-                    "Start"
-                };
-                if ui.button(label).clicked() {
-                    self.execute_cmd(CmdId::TogglePlay, ctx);
-                }
-
-                ui.separator();
-
-                ui.label("Camera:");
-                let cam_text = self
-                    .camera_list
-                    .get(self.selected_camera)
-                    .map(|(name, _)| name.clone())
-                    .unwrap_or_default();
-                egui::ComboBox::from_id_salt("camera_select")
-                    .selected_text(cam_text)
-                    .show_ui(ui, |ui| {
-                        for (i, (name, _)) in self.camera_list.iter().enumerate() {
-                            ui.selectable_value(&mut self.selected_camera, i, name.clone());
-                        }
-                    });
-
-                ui.separator();
-
-                ui.label("Decoder:");
-                egui::ComboBox::from_id_salt("decoder_select")
-                    .selected_text(self.decoder.to_string())
-                    .show_ui(ui, |ui| {
-                        for d in [Decoder::Nokhwa, Decoder::Scalar, Decoder::Simd, Decoder::Gpu] {
-                            ui.selectable_value(&mut self.decoder, d, d.to_string());
-                        }
-                    });
-
-                ui.separator();
-
-                let mut hud_on = self.show_hud;
-                if ui.toggle_value(&mut hud_on, "HUD").changed() {
-                    self.execute_cmd(CmdId::ToggleHud, ctx);
-                }
-
-                ui.separator();
-
-                if ui
-                    .button(if self.fullscreen {
-                        "Exit Fullscreen"
-                    } else {
-                        "Fullscreen"
-                    })
-                    .clicked()
-                {
-                    self.execute_cmd(CmdId::ToggleFullscreen, ctx);
-                }
-
-                ui.separator();
-
-                // DeskHop HID 下发：设备选择 / 连接 / 目标板 / mirror mouse 开关。
-                ui.label("DeskHop HID:");
-                if ui.button("Refresh").clicked() {
-                    self.hid_entries = HidManager::enumerate();
-                    self.hid_selected = self.hid_selected.min(self.hid_entries.len().saturating_sub(1));
-                    self.last_mirror_sent = None;
-                }
-
-                let sel_text = self
-                    .hid_entries
-                    .get(self.hid_selected)
-                    .map(|d| format!("DeskHop {:04X}:{:04X}", d.vendor_id, d.product_id))
-                    .unwrap_or_else(|| "No device".to_string());
-                egui::ComboBox::from_id_salt("hid_select")
-                    .selected_text(sel_text)
-                    .show_ui(ui, |ui| {
-                        for (i, d) in self.hid_entries.iter().enumerate() {
-                            let name =
-                                format!("DeskHop {:04X}:{:04X} #{}", d.vendor_id, d.product_id, i + 1);
-                            ui.selectable_value(&mut self.hid_selected, i, name);
-                        }
-                    });
-
-                if self.hid.is_connected() {
-                    if ui.button("Disconnect").clicked() {
-                        self.hid.disconnect();
-                        self.mirror_mouse_enabled = false;
-                        self.last_mirror_sent = None;
-                        self.hid_status.clear();
-                    }
-                } else if ui.button("Connect").clicked() {
-                    match self.hid_entries.get(self.hid_selected) {
-                        Some(d) => match self.hid.connect(&d.path) {
-                            Ok(()) => {
-                                self.hid_status = format!(
-                                    "connected {:04X}:{:04X}",
-                                    d.vendor_id, d.product_id
-                                );
-                                self.last_mirror_sent = None;
-                            }
-                            Err(e) => self.hid_status = e,
-                        },
-                        None => self.hid_status = "no device selected".to_string(),
-                    }
-                }
-
-                ui.label("Target:");
-                egui::ComboBox::from_id_salt("hid_target")
-                    .selected_text(if self.hid_target == 0 { "A" } else { "B" })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.hid_target, 0, "A");
-                        ui.selectable_value(&mut self.hid_target, 1, "B");
-                    });
-
-                ui.toggle_value(&mut self.mirror_mouse_enabled, "Mirror Mouse");
-
-                if !self.hid_status.is_empty() {
-                    ui.label(
-                        egui::RichText::new(&self.hid_status)
-                            .small()
-                            .color(egui::Color32::GRAY),
-                    );
-                }
+            egui::menu::bar(ui, |ui| {
+                ui.menu_button("Camera", |ui| self.draw_camera_menu(ui, ctx));
+                ui.menu_button("Decoder", |ui| self.draw_decoder_menu(ui, ctx));
+                ui.menu_button("Format", |ui| self.draw_format_menu(ui, ctx));
+                ui.menu_button("Display", |ui| self.draw_display_menu(ui, ctx));
+                ui.menu_button("DeskHop", |ui| self.draw_deskhop_menu(ui));
             });
-            ui.add_space(2.0);
+        });
+    }
+
+    /* ==================== 菜单内容（菜单栏与右键菜单共用） ==================== */
+
+    /// 播放控制 + 摄像头选择/切换。
+    fn draw_camera_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let running = self.camera_running.load(Ordering::SeqCst);
+        let play_label =
+            if self.paused { "Resume" } else if running { "Pause" } else { "Start" };
+        if ui.button(play_label).clicked() {
+            self.execute_cmd(CmdId::TogglePlay, ctx);
+            ui.close_menu();
+        }
+
+        ui.separator();
+
+        let selected = self.selected_camera;
+        let cam_names: Vec<String> = self.camera_list.iter().map(|(n, _)| n.clone()).collect();
+        for (i, name) in cam_names.iter().enumerate() {
+            if ui.selectable_label(selected == i, name.clone()).clicked() {
+                self.selected_camera = i;
+                self.restart_for_camera(ctx);
+                ui.close_menu();
+            }
+        }
+
+        ui.separator();
+
+        if ui.button("Next Camera").clicked() {
+            self.execute_cmd(CmdId::NextCamera, ctx);
+            ui.close_menu();
+        }
+        if ui.button("Previous Camera").clicked() {
+            self.execute_cmd(CmdId::PrevCamera, ctx);
+            ui.close_menu();
+        }
+    }
+
+    /// 解码实现切换（格式×实现矩阵自动回退）。
+    fn draw_decoder_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        for d in [Decoder::Nokhwa, Decoder::Scalar, Decoder::Simd, Decoder::Gpu] {
+            if ui.selectable_label(self.decoder == d, d.to_string()).clicked() {
+                self.execute_cmd(CmdId::Decoder(d), ctx);
+                ui.close_menu();
+            }
+        }
+    }
+
+    /// 摄像头采集格式：Auto（最快优先）或手动指定。
+    fn draw_format_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let supported: Vec<PixelFormat> = self
+            .camera_info
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|i| i.supported.clone())
+            .unwrap_or_default();
+        let selected_format = self.selected_format;
+
+        if ui
+            .selectable_label(selected_format.is_none(), "Auto (fastest)")
+            .clicked()
+        {
+            self.selected_format = None;
+            self.reset_stats();
+            self.restart_for_camera(ctx);
+            ui.close_menu();
+        }
+        for f in supported {
+            if ui
+                .selectable_label(selected_format == Some(f), f.name())
+                .clicked()
+            {
+                self.selected_format = Some(f);
+                self.reset_stats();
+                self.restart_for_camera(ctx);
+                ui.close_menu();
+            }
+        }
+    }
+
+    /// 显示设置：HUD、菜单栏显隐、全屏。
+    fn draw_display_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut hud_on = self.show_hud;
+        if ui.toggle_value(&mut hud_on, "HUD").changed() {
+            self.execute_cmd(CmdId::ToggleHud, ctx);
+            ui.close_menu();
+        }
+        let mut tb_on = self.show_toolbar;
+        if ui.toggle_value(&mut tb_on, "Toolbar").changed() {
+            self.execute_cmd(CmdId::ToggleToolbar, ctx);
+            ui.close_menu();
+        }
+        if ui
+            .button(if self.fullscreen {
+                "Exit Fullscreen"
+            } else {
+                "Fullscreen"
+            })
+            .clicked()
+        {
+            self.execute_cmd(CmdId::ToggleFullscreen, ctx);
+            ui.close_menu();
+        }
+    }
+
+    /// DeskHop HID 下发：mirror mouse 开关、目标板、设备连接与状态。
+    fn draw_deskhop_menu(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .toggle_value(&mut self.mirror_mouse_enabled, "Mirror Mouse")
+            .changed()
+        {
+            self.last_mirror_sent = None;
+            ui.close_menu();
+        }
+
+        ui.menu_button("Target", |ui| {
+            ui.selectable_value(&mut self.hid_target, 0, "Output A");
+            ui.selectable_value(&mut self.hid_target, 1, "Output B");
         });
 
-        // ComboBox 直接修改了 selected_camera，在面板闭包结束后统一处理切换。
-        if self.selected_camera != old_camera {
-            self.restart_for_camera(ctx);
+        ui.menu_button("Device", |ui| {
+            if ui.button("Refresh").clicked() {
+                self.hid_entries = HidManager::enumerate();
+                self.hid_selected =
+                    self.hid_selected.min(self.hid_entries.len().saturating_sub(1));
+                self.last_mirror_sent = None;
+            }
+
+            if self.hid_entries.is_empty() {
+                ui.label(egui::RichText::new("No device").weak());
+            }
+
+            let connected = self.hid.is_connected();
+            for (i, d) in self.hid_entries.iter().enumerate() {
+                let name =
+                    format!("DeskHop {:04X}:{:04X} #{}", d.vendor_id, d.product_id, i + 1);
+                if ui.selectable_label(connected && self.hid_selected == i, name).clicked() {
+                    self.hid_selected = i;
+                    match self.hid.connect(&d.path) {
+                        Ok(()) => {
+                            self.hid_status = format!(
+                                "connected {:04X}:{:04X}",
+                                d.vendor_id, d.product_id
+                            );
+                            self.last_mirror_sent = None;
+                        }
+                        Err(e) => self.hid_status = e,
+                    }
+                    ui.close_menu();
+                }
+            }
+
+            if connected {
+                ui.separator();
+                if ui.button("Disconnect").clicked() {
+                    self.hid.disconnect();
+                    self.mirror_mouse_enabled = false;
+                    self.last_mirror_sent = None;
+                    self.hid_status.clear();
+                    ui.close_menu();
+                }
+            }
+        });
+
+        if !self.hid_status.is_empty() {
+            ui.label(
+                egui::RichText::new(&self.hid_status)
+                    .small()
+                    .color(egui::Color32::GRAY),
+            );
         }
     }
 
@@ -657,115 +702,17 @@ impl DeskHopMirrorApp {
     }
 
     /// 右键菜单：包含工具栏的全部功能与显示设置，通过 CmdId 统一路由。
+    /// 右键菜单：与顶部菜单栏共用同一组菜单构建函数，功能完全同步。
     fn draw_context_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let running = self.camera_running.load(Ordering::SeqCst);
-        let play_label = if self.paused {
-            "Resume"
-        } else if running {
-            "Pause"
-        } else {
-            "Start"
-        };
-        if ui.button(play_label).clicked() {
-            self.execute_cmd(CmdId::TogglePlay, ctx);
-            ui.close_menu();
-        }
-
+        self.draw_camera_menu(ui, ctx);
         ui.separator();
-
-        let cam_names: Vec<String> = self.camera_list.iter().map(|(n, _)| n.clone()).collect();
-        let selected = self.selected_camera;
-        ui.menu_button("Camera", |ui| {
-            for (i, name) in cam_names.iter().enumerate() {
-                if ui
-                    .selectable_label(selected == i, name.clone())
-                    .clicked()
-                {
-                    self.selected_camera = i;
-                    self.restart_for_camera(ctx);
-                    ui.close_menu();
-                }
-            }
-        });
-        if ui.button("Next Camera").clicked() {
-            self.execute_cmd(CmdId::NextCamera, ctx);
-            ui.close_menu();
-        }
-        if ui.button("Previous Camera").clicked() {
-            self.execute_cmd(CmdId::PrevCamera, ctx);
-            ui.close_menu();
-        }
-
+        self.draw_decoder_menu(ui, ctx);
         ui.separator();
-
-        ui.menu_button("Decoder", |ui| {
-            for d in [Decoder::Nokhwa, Decoder::Scalar, Decoder::Simd, Decoder::Gpu] {
-                if ui
-                    .selectable_label(self.decoder == d, d.to_string())
-                    .clicked()
-                {
-                    self.execute_cmd(CmdId::Decoder(d), ctx);
-                    ui.close_menu();
-                }
-            }
-        });
-
-        let supported: Vec<PixelFormat> = self
-            .camera_info
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|i| i.supported.clone())
-            .unwrap_or_default();
-        let selected_format = self.selected_format;
-        ui.menu_button("Format", |ui| {
-            if ui
-                .selectable_label(selected_format.is_none(), "Auto (fastest)")
-                .clicked()
-            {
-                self.selected_format = None;
-                self.reset_stats();
-                self.restart_for_camera(ctx);
-                ui.close_menu();
-            }
-            for f in supported {
-                if ui
-                    .selectable_label(selected_format == Some(f), f.name())
-                    .clicked()
-                {
-                    self.selected_format = Some(f);
-                    self.reset_stats();
-                    self.restart_for_camera(ctx);
-                    ui.close_menu();
-                }
-            }
-        });
-
+        self.draw_format_menu(ui, ctx);
         ui.separator();
-
-        ui.menu_button("Display", |ui| {
-            let mut hud_on = self.show_hud;
-            if ui.toggle_value(&mut hud_on, "HUD").changed() {
-                self.execute_cmd(CmdId::ToggleHud, ctx);
-                ui.close_menu();
-            }
-            let mut tb_on = self.show_toolbar;
-            if ui.toggle_value(&mut tb_on, "Toolbar").changed() {
-                self.execute_cmd(CmdId::ToggleToolbar, ctx);
-                ui.close_menu();
-            }
-            if ui
-                .button(if self.fullscreen {
-                    "Exit Fullscreen"
-                } else {
-                    "Fullscreen"
-                })
-                .clicked()
-            {
-                self.execute_cmd(CmdId::ToggleFullscreen, ctx);
-                ui.close_menu();
-            }
-        });
+        self.draw_display_menu(ui, ctx);
+        ui.separator();
+        self.draw_deskhop_menu(ui);
     }
 
     /// 在画面左上角叠加半透明状态面板。文本每 ~250ms 重建一次，数值不会
